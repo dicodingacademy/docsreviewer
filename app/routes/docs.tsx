@@ -42,6 +42,7 @@ export default function DocsPage({ loaderData }: Route.ComponentProps) {
     const { doc, error, documentId, user } = loaderData;
     const [comments, setComments] = useState<Comment[]>(mockComments);
     const docRef = useRef<HTMLDivElement>(null);
+    const containerRef = useRef<HTMLDivElement>(null);
     const fetcher = useFetcher();
     const isReviewing = fetcher.state === "submitting" || fetcher.state === "loading";
 
@@ -53,9 +54,9 @@ export default function DocsPage({ loaderData }: Route.ComponentProps) {
 
     const {
         activeComment,
-        tooltipPosition,
+        activeRect,
         injectComments,
-    } = useCommentInjector(docRef, comments);
+    } = useCommentInjector(docRef, containerRef, comments);
 
     useEffect(() => {
         if (doc) {
@@ -210,7 +211,7 @@ export default function DocsPage({ loaderData }: Route.ComponentProps) {
                         )}
                     </div>
                 ) : doc ? (
-                    <div className="relative">
+                    <div className="relative" ref={containerRef}>
                         <div className="absolute right-0 top-0 -mt-16 mr-4">
                             <AIReviewButton onReview={handleAIReview} isLoading={isReviewing} />
                         </div>
@@ -218,7 +219,8 @@ export default function DocsPage({ loaderData }: Route.ComponentProps) {
                             <DocumentRenderer document={doc as any} ref={docRef} />
                             <CommentTooltip
                                 comment={activeComment}
-                                position={tooltipPosition}
+                                targetRect={activeRect}
+                                containerRef={containerRef}
                             />
                         </div>
                     </div>
