@@ -2,6 +2,7 @@ import React from "react";
 import type { Paragraph, InlineObject, List } from "~/types/docs";
 import { TextRunRenderer } from "./TextRunRenderer";
 import { ImageRenderer } from "./ImageRenderer";
+import { RichLinkRenderer } from "./RichLinkRenderer";
 
 interface ParagraphRendererProps {
     paragraph: Paragraph;
@@ -168,6 +169,14 @@ export const ParagraphRenderer = ({ paragraph, inlineObjects, lists, isListItem 
                             key={index}
                             inlineObjectId={element.inlineObjectElement.inlineObjectId}
                             inlineObjects={inlineObjects}
+                        />
+                    );
+                }
+                if (element.richLink) {
+                    return (
+                        <RichLinkRenderer
+                            key={index}
+                            richLink={element.richLink}
                         />
                     );
                 }

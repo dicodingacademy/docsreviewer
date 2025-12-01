@@ -3,6 +3,7 @@ import type { GoogleDocsDocument, StructuralElement } from "~/types/docs";
 import { ParagraphRenderer } from "./ParagraphRenderer";
 import { TableRenderer } from "./TableRenderer";
 import { ListRenderer } from "./ListRenderer";
+import { RichLinkRenderer } from "./RichLinkRenderer";
 
 interface DocumentRendererProps {
     document: GoogleDocsDocument;
@@ -75,6 +76,13 @@ export const DocumentRenderer = forwardRef<HTMLDivElement, DocumentRendererProps
                 } else if (element.sectionBreak) {
                     renderedElements.push(
                         <hr key={index} className="my-4 border-t border-gray-200 border-dashed print:hidden" />
+                    );
+                } else if (element.richLink) {
+                    renderedElements.push(
+                        <RichLinkRenderer
+                            key={index}
+                            richLink={element.richLink}
+                        />
                     );
                 }
             }
