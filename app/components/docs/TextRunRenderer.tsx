@@ -37,5 +37,8 @@ export const TextRunRenderer = ({ textRun }: TextRunRendererProps) => {
         }
     }
 
-    return <span style={style}>{content}</span>;
+    // Remove vertical tab characters (\u000b) which appear as unknown boxes
+    const cleanContent = content.replace(/\u000b/g, "");
+
+    return <span style={style}>{cleanContent}</span>;
 };
