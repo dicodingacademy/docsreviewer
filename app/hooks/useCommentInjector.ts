@@ -69,13 +69,23 @@ export const useCommentInjector = (
 
     // Helper to highlight a range safely
     const highlightRange = (range: Range, comment: Comment) => {
-        const highlightClass = "comment-highlight";
         const highlightId = `comment-${comment.id}`;
+
+        const getHighlightColor = (type: string) => {
+            switch (type) {
+                case 'improvement': return 'bg-blue-200/50 border-blue-500';
+                case 'typo': return 'bg-red-200/50 border-red-500';
+                case 'praise': return 'bg-green-200/50 border-green-500';
+                default: return 'bg-yellow-200/50 border-yellow-500';
+            }
+        };
+
+        const highlightClass = `comment-highlight ${getHighlightColor(comment.type)} border-b-2 cursor-pointer transition-colors hover:bg-opacity-70`;
 
         // Check if range is simple (same text node)
         if (range.startContainer === range.endContainer && range.startContainer.nodeType === Node.TEXT_NODE) {
             const span = document.createElement("span");
-            span.className = `${highlightClass} bg-yellow-200/50 border-b-2 border-yellow-500 cursor-pointer`;
+            span.className = highlightClass;
             span.dataset.commentId = comment.id;
 
             try {
@@ -95,7 +105,7 @@ export const useCommentInjector = (
             // If no text nodes found by walker, try the content itself if it's a text node
             if (!currentNode && content.textContent) {
                 const span = document.createElement("span");
-                span.className = `${highlightClass} bg-yellow-200/50 border-b-2 border-yellow-500 cursor-pointer`;
+                span.className = highlightClass;
                 span.dataset.commentId = comment.id;
                 span.textContent = content.textContent;
                 attachEvents(span, comment);
@@ -103,7 +113,7 @@ export const useCommentInjector = (
             } else {
                 while (currentNode) {
                     const span = document.createElement("span");
-                    span.className = `${highlightClass} bg-yellow-200/50 border-b-2 border-yellow-500 cursor-pointer`;
+                    span.className = highlightClass;
                     span.dataset.commentId = comment.id;
                     span.textContent = currentNode.textContent;
                     attachEvents(span, comment);
@@ -111,16 +121,7 @@ export const useCommentInjector = (
                     const parent = currentNode.parentNode;
                     if (parent) {
                         parent.replaceChild(span, currentNode);
-                    } else {
-                        // If it's a top level text node in fragment
-                        // This part is tricky with extractContents. 
-                        // Simplification: just wrap text nodes we find.
-                        // In a real robust implementation, we need to reconstruct the tree.
-                        // For now, let's just append the span to fragment if it was direct child, 
-                        // but walker goes deep.
-                        // Actually, replaceChild on fragment works.
                     }
-
                     currentNode = walker.nextNode();
                 }
                 fragment.appendChild(content); // Append the rest of the structure
@@ -133,7 +134,11 @@ export const useCommentInjector = (
     const attachEvents = (element: HTMLElement, comment: Comment) => {
         element.onmouseenter = (e) => {
             setActiveComment(comment);
-            setTooltipPosition({ x: e.clientX, y: e.clientY });
+            const rect = (e.target as HTMLElement).getBoundingClientRect();
+            setTooltipPosition({
+                x: rect.left + rect.width / 2,
+                y: rect.bottom
+            });
         };
         element.onmouseleave = () => {
             setActiveComment(null);
