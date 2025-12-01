@@ -50,6 +50,7 @@ export interface ParagraphElement {
     endIndex: number;
     textRun?: TextRun;
     inlineObjectElement?: InlineObjectElement;
+    richLink?: RichLink;
 }
 
 export interface ParagraphStyle {
@@ -134,12 +135,25 @@ export interface SectionBreak {
     };
 }
 
+export interface RichLinkProperties {
+    title?: string;
+    uri?: string;
+    mimeType?: string;
+}
+
+export interface RichLink {
+    richLinkId: string;
+    richLinkProperties?: RichLinkProperties;
+    textStyle?: TextStyle;
+}
+
 export interface StructuralElement {
     startIndex: number;
     endIndex: number;
     paragraph?: Paragraph;
     sectionBreak?: SectionBreak;
     table?: Table;
+    richLink?: RichLink;
 }
 
 export interface InlineObjectProperties {
