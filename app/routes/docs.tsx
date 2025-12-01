@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import type { Route } from "./+types/docs";
-import { Form, Link } from "react-router";
+import { Form, Link, useFetcher } from "react-router";
 import { getGoogleDoc } from "~/services/google-docs.server";
 import { DocumentRenderer } from "~/components/docs/DocumentRenderer";
 import { useCommentInjector } from "~/hooks/useCommentInjector";
@@ -9,7 +9,6 @@ import { mockComments } from "~/data/mock-comments";
 import type { Comment } from "~/types/docs";
 import { AIReviewButton } from "~/components/docs/AIReviewButton";
 import { getSession } from "~/lib/session.server";
-import { analyzeDocument } from "~/services/ai-service";
 
 export function meta({ }: Route.MetaArgs) {
     return [
@@ -42,8 +41,15 @@ export const loader = async ({ request }: Route.LoaderArgs) => {
 export default function DocsPage({ loaderData }: Route.ComponentProps) {
     const { doc, error, documentId, user } = loaderData;
     const [comments, setComments] = useState<Comment[]>(mockComments);
-    const [isReviewing, setIsReviewing] = useState(false);
     const docRef = useRef<HTMLDivElement>(null);
+    const fetcher = useFetcher();
+    const isReviewing = fetcher.state === "submitting" || fetcher.state === "loading";
+
+    useEffect(() => {
+        if (fetcher.data?.comments) {
+            setComments((prev) => [...prev, ...fetcher.data.comments]);
+        }
+    }, [fetcher.data]);
 
     const {
         activeComment,
@@ -53,32 +59,24 @@ export default function DocsPage({ loaderData }: Route.ComponentProps) {
 
     useEffect(() => {
         if (doc) {
-            // Small delay to ensure DOM is rendered
             setTimeout(() => {
                 injectComments();
             }, 100);
         }
     }, [doc, comments, injectComments]);
 
-    const handleAIReview = async () => {
+    const handleAIReview = () => {
         if (!doc || !doc.body?.content) return;
-        setIsReviewing(true);
-        try {
-            // Extract text content from document (simplified)
-            // In a real app, we'd traverse the doc structure to get plain text
-            const textContent = JSON.stringify(doc.body.content);
-            const newComments = await analyzeDocument(textContent);
-            setComments((prev) => [...prev, ...newComments]);
-        } catch (error) {
-            console.error("AI Review failed:", error);
-        } finally {
-            setIsReviewing(false);
-        }
+        const textContent = JSON.stringify(doc.body.content);
+
+        fetcher.submit(
+            { textContent },
+            { method: "post", action: "/api/ai-review" }
+        );
     };
 
     return (
         <div className="min-h-screen bg-[#F9FBFD] font-sans text-gray-900">
-            {/* Header */}
             <header className="sticky top-0 z-50 bg-white border-b border-gray-200 shadow-sm">
                 <div className="max-w-[1600px] mx-auto px-4 h-16 flex items-center justify-between">
                     <div className="flex items-center gap-4">
@@ -154,8 +152,6 @@ export default function DocsPage({ loaderData }: Route.ComponentProps) {
                     </div>
                 </div>
             </header>
-
-            {/* Main Content */}
             <main className="max-w-[1200px] mx-auto py-8 px-4 sm:px-6 lg:px-8">
                 {!user ? (
                     <div className="flex flex-col items-center justify-center min-h-[60vh] text-center">
