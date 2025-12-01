@@ -212,6 +212,7 @@ export interface Comment {
     quote: string;
     occurrence: number;
     timestamp: string;
+    type: 'improvement' | 'typo' | 'praise' | 'other';
 }
 
 export interface CommentList {
