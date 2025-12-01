@@ -8,6 +8,7 @@ export const mockComments: Comment[] = [
         quote: "Project Proposal: NextGen Docs",
         occurrence: 1,
         timestamp: "2024-05-25T09:00:00Z",
+        type: "improvement",
     },
     {
         id: "c2",
@@ -16,6 +17,7 @@ export const mockComments: Comment[] = [
         quote: "NextGen Docs",
         occurrence: 1,
         timestamp: "2024-05-25T09:05:00Z",
+        type: "other",
     },
     {
         id: "c3",
@@ -24,6 +26,7 @@ export const mockComments: Comment[] = [
         quote: "Advanced Formatting",
         occurrence: 1,
         timestamp: "2024-05-25T09:10:00Z",
+        type: "improvement",
     },
     {
         id: "c4",
@@ -32,6 +35,6 @@ export const mockComments: Comment[] = [
         quote: "In Progress",
         occurrence: 1,
         timestamp: "2024-05-25T09:15:00Z",
+        type: "other",
     },
 ];
-
