@@ -8,10 +8,11 @@ interface NodeMapItem {
 
 export const useCommentInjector = (
     rootRef: React.RefObject<HTMLElement | null>,
+    containerRef: React.RefObject<HTMLElement | null>,
     comments: Comment[]
 ) => {
     const [activeComment, setActiveComment] = useState<Comment | null>(null);
-    const [tooltipPosition, setTooltipPosition] = useState<{ x: number; y: number } | null>(null);
+    const [activeRect, setActiveRect] = useState<DOMRect | null>(null);
 
     // Helper to create a virtual text map
     const createVirtualTextMap = (root: HTMLElement) => {
@@ -134,15 +135,24 @@ export const useCommentInjector = (
     const attachEvents = (element: HTMLElement, comment: Comment) => {
         element.onmouseenter = (e) => {
             setActiveComment(comment);
-            const rect = (e.target as HTMLElement).getBoundingClientRect();
-            setTooltipPosition({
-                x: rect.left + rect.width / 2,
-                y: rect.bottom
-            });
+
+            if (containerRef.current) {
+                const targetRect = (e.target as HTMLElement).getBoundingClientRect();
+                const containerRect = containerRef.current.getBoundingClientRect();
+
+                // Calculate relative position
+                const relativeRect = new DOMRect(
+                    targetRect.left - containerRect.left,
+                    targetRect.top - containerRect.top,
+                    targetRect.width,
+                    targetRect.height
+                );
+                setActiveRect(relativeRect);
+            }
         };
         element.onmouseleave = () => {
             setActiveComment(null);
-            setTooltipPosition(null);
+            setActiveRect(null);
         };
     };
 
@@ -173,7 +183,5 @@ export const useCommentInjector = (
         }
     }, [injectComments]);
 
-    return { activeComment, tooltipPosition, injectComments };
+    return { activeComment, activeRect, injectComments };
 };
-
-
