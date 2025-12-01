@@ -2,35 +2,46 @@ import type { Comment } from "~/types/docs";
 
 interface CommentTooltipProps {
     comment: Comment | null;
-    position: { x: number; y: number } | null;
+    targetRect: DOMRect | null;
+    containerRef: React.RefObject<HTMLElement | null>;
 }
 
-export const CommentTooltip = ({ comment, position }: CommentTooltipProps) => {
-    if (!comment || !position) return null;
+export const CommentTooltip = ({ comment, targetRect, containerRef }: CommentTooltipProps) => {
+    if (!comment || !targetRect || !containerRef.current) return null;
 
     // Viewport collision detection
-    const tooltipWidth = 320; // Increased width for better readability
+    const tooltipWidth = 320;
     const tooltipHeight = 200; // Approximate max height
     const padding = 20;
+    const gap = 10;
 
-    // Center the tooltip horizontally relative to the target element
-    let left = position.x - (tooltipWidth / 2);
-    let top = position.y + 10; // Reduced offset for closer feel
+    // Default: Position below the element
+    let left = targetRect.left + (targetRect.width / 2) - (tooltipWidth / 2);
+    let top = targetRect.bottom + gap;
 
-    // Check left edge
-    if (left < padding) {
-        left = padding;
-    }
-
-    // Check right edge
+    // Viewport-aware flip logic
+    // We need to check if the absolute position would render outside the viewport
+    // But since we are absolute, we need to calculate the viewport relative position
     if (typeof window !== 'undefined') {
-        if (left + tooltipWidth > window.innerWidth - padding) {
-            left = window.innerWidth - tooltipWidth - padding;
+        const containerRect = containerRef.current.getBoundingClientRect();
+
+        // Calculate where the tooltip would be in the viewport
+        const viewportTop = containerRect.top + top;
+        const viewportBottom = viewportTop + tooltipHeight;
+
+        const spaceBelow = window.innerHeight - viewportBottom;
+        const spaceAbove = containerRect.top + targetRect.top; // Space above the element in viewport
+
+        // If hits bottom of viewport, flip to top
+        if (viewportBottom > window.innerHeight - padding) {
+            top = targetRect.top - tooltipHeight - gap;
         }
 
-        // Check bottom edge
-        if (top + tooltipHeight > window.innerHeight - padding) {
-            top = position.y - tooltipHeight - 10; // Flip to top with reduced offset
+        // Horizontal clamping (relative to container)
+        if (left < padding) {
+            left = padding;
+        } else if (left + tooltipWidth > containerRect.width - padding) {
+            left = containerRect.width - tooltipWidth - padding;
         }
     }
 
@@ -49,7 +60,7 @@ export const CommentTooltip = ({ comment, position }: CommentTooltipProps) => {
 
     return (
         <div
-            className="fixed z-50 bg-white border border-gray-200 shadow-xl rounded-xl p-4 w-80 text-sm pointer-events-none transition-all duration-200"
+            className="absolute z-50 bg-white border border-gray-200 shadow-xl rounded-xl p-4 w-80 text-sm pointer-events-none transition-all duration-200"
             style={{
                 left,
                 top,
