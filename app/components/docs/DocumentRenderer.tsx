@@ -14,15 +14,15 @@ export const DocumentRenderer = forwardRef<HTMLDivElement, DocumentRendererProps
 
     // Default styles (A4-ish)
     const containerStyle: React.CSSProperties = {
-        width: "210mm",
+        width: "100%",
+        maxWidth: "210mm",
         minHeight: "297mm",
         padding: "20mm",
-        backgroundColor: "white",
     };
 
     if (documentStyle) {
         if (documentStyle.pageSize) {
-            if (documentStyle.pageSize.width) containerStyle.width = `${documentStyle.pageSize.width.magnitude}${documentStyle.pageSize.width.unit}`;
+            // if (documentStyle.pageSize.width) containerStyle.width = `${documentStyle.pageSize.width.magnitude}${documentStyle.pageSize.width.unit}`;
             if (documentStyle.pageSize.height) containerStyle.minHeight = `${documentStyle.pageSize.height.magnitude}${documentStyle.pageSize.height.unit}`;
         }
         if (documentStyle.marginTop) containerStyle.paddingTop = `${documentStyle.marginTop.magnitude}${documentStyle.marginTop.unit}`;
@@ -93,7 +93,7 @@ export const DocumentRenderer = forwardRef<HTMLDivElement, DocumentRendererProps
     };
 
     return (
-        <div className="flex flex-col items-center min-h-screen overflow-auto">
+        <div className="flex flex-col items-center w-full">
             <div
                 ref={ref}
                 className="text-black"
