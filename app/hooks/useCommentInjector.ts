@@ -72,88 +72,73 @@ export const useCommentInjector = (
     const highlightRange = (range: Range, comment: Comment) => {
         const highlightId = `comment-${comment.id}`;
 
-        const getHighlightColor = (comment: Comment) => {
+        const getHighlightStyle = (comment: Comment) => {
             // Extract agent ID from author (e.g., "AI (TYPO)" -> "typo")
             const authorMatch = comment.author?.match(/\(([A-Z]+)\)/);
             const agentId = authorMatch ? authorMatch[1].toLowerCase() : '';
 
-            // Agent-specific colors
+            // Subtle background highlights by agent/type
             switch (agentId) {
-                case 'typo': return 'bg-red-200/50 border-red-500';
-                case 'tone': return 'bg-purple-200/50 border-purple-500';
-                case 'fact': return 'bg-orange-200/50 border-orange-500';
-                case 'eyd': return 'bg-cyan-200/50 border-cyan-500';
-                case 'structure': return 'bg-indigo-200/50 border-indigo-500';
-                case 'redundancy': return 'bg-amber-200/50 border-amber-500';
-                case 'bias': return 'bg-pink-200/50 border-pink-500';
+                case 'typo': return 'bg-red-100/70 border-b border-red-400';
+                case 'eyd': return 'bg-red-100/60 border-b border-red-300';
+                case 'tone': return 'bg-purple-100/70 border-b border-purple-400';
+                case 'fact': return 'bg-orange-100/70 border-b border-orange-400';
+                case 'structure': return 'bg-indigo-100/70 border-b border-indigo-400';
+                case 'redundancy': return 'bg-amber-100/70 border-b border-amber-400';
+                case 'bias': return 'bg-pink-100/70 border-b border-pink-400';
                 default:
-                    // Fallback to type-based coloring
                     switch (comment.type) {
-                        case 'improvement': return 'bg-blue-200/50 border-blue-500';
-                        case 'typo': return 'bg-red-200/50 border-red-500';
-                        case 'praise': return 'bg-green-200/50 border-green-500';
-                        default: return 'bg-yellow-200/50 border-yellow-500';
+                        case 'typo': return 'bg-red-100/70 border-b border-red-400';
+                        case 'improvement': return 'bg-blue-100/70 border-b border-blue-400';
+                        case 'praise': return 'bg-green-100/70 border-b border-green-400';
+                        default: return 'bg-yellow-100/70 border-b border-yellow-400';
                     }
             }
         };
 
-        const highlightClass = `comment-highlight ${getHighlightColor(comment)} border-b-2 cursor-pointer transition-colors hover:bg-opacity-70`;
+        const highlightStyle = getHighlightStyle(comment);
+        const highlightClass = `comment-highlight ${highlightStyle} rounded-sm cursor-pointer`;
 
-        // Check if range is simple (same text node)
-        if (range.startContainer === range.endContainer && range.startContainer.nodeType === Node.TEXT_NODE) {
-            const span = document.createElement("span");
-            span.className = highlightClass;
-            span.dataset.commentId = comment.id;
-
-            try {
-                range.surroundContents(span);
-                attachEvents(span, comment);
-            } catch (e) {
-                console.error("Failed to surround contents:", e);
-            }
-        } else {
-            // Complex range (spanning multiple nodes)
-            const content = range.extractContents();
-            const fragment = document.createDocumentFragment();
-
-            const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT, null);
-            let currentNode = walker.nextNode();
-
-            // If no text nodes found by walker, try the content itself if it's a text node
-            if (!currentNode && content.textContent) {
+        // Use a single wrapper span approach for consistent event handling
+        try {
+            // Try the simple approach first (same text node)
+            if (range.startContainer === range.endContainer && range.startContainer.nodeType === Node.TEXT_NODE) {
                 const span = document.createElement("span");
                 span.className = highlightClass;
                 span.dataset.commentId = comment.id;
-                span.textContent = content.textContent;
+                range.surroundContents(span);
                 attachEvents(span, comment);
-                fragment.appendChild(span);
             } else {
-                while (currentNode) {
-                    const span = document.createElement("span");
-                    span.className = highlightClass;
-                    span.dataset.commentId = comment.id;
-                    span.textContent = currentNode.textContent;
-                    attachEvents(span, comment);
+                // Complex range - extract and wrap in a single span
+                const content = range.extractContents();
+                const wrapper = document.createElement("span");
+                wrapper.className = highlightClass;
+                wrapper.dataset.commentId = comment.id;
 
-                    const parent = currentNode.parentNode;
-                    if (parent) {
-                        parent.replaceChild(span, currentNode);
-                    }
-                    currentNode = walker.nextNode();
-                }
-                fragment.appendChild(content); // Append the rest of the structure
+                // Append all content to the wrapper
+                wrapper.appendChild(content);
+
+                // Attach events to the wrapper (this ensures hover works on the entire highlighted area)
+                attachEvents(wrapper, comment);
+
+                // Insert the wrapper back into the document
+                range.insertNode(wrapper);
             }
-
-            range.insertNode(fragment);
+        } catch (e) {
+            console.error("Failed to highlight range:", e);
         }
     };
 
     const attachEvents = (element: HTMLElement, comment: Comment) => {
-        element.onmouseenter = (e) => {
+        element.addEventListener('mouseenter', (e) => {
+            // Stop propagation to prevent parent highlights from interfering
+            e.stopPropagation();
+
             setActiveComment(comment);
 
             if (containerRef.current) {
-                const targetRect = (e.target as HTMLElement).getBoundingClientRect();
+                // Use currentTarget instead of target to get the correct element
+                const targetRect = (e.currentTarget as HTMLElement).getBoundingClientRect();
                 const containerRect = containerRef.current.getBoundingClientRect();
 
                 // Calculate relative position
@@ -165,11 +150,31 @@ export const useCommentInjector = (
                 );
                 setActiveRect(relativeRect);
             }
-        };
-        element.onmouseleave = () => {
+        });
+
+        element.addEventListener('mouseleave', (e) => {
+            // Check if we're leaving to another highlight (nested case)
+            const relatedTarget = e.relatedTarget as HTMLElement | null;
+
+            // If moving to another comment-highlight, don't clear (let the other mouseenter handle it)
+            if (relatedTarget?.closest?.('.comment-highlight')) {
+                return;
+            }
+
             setActiveComment(null);
             setActiveRect(null);
-        };
+        });
+    };
+
+    // Helper to strip HTML tags from quote (AI sometimes includes them)
+    const stripHtmlTags = (text: string): string => {
+        return text
+            .replace(/<[^>]*>/g, '') // Remove all HTML tags
+            .replace(/&lt;/g, '<')   // Decode common entities
+            .replace(/&gt;/g, '>')
+            .replace(/&amp;/g, '&')
+            .replace(/\s+/g, ' ')    // Normalize whitespace
+            .trim();
     };
 
     // Main injection logic
@@ -180,11 +185,14 @@ export const useCommentInjector = (
             // Re-calculate map every time because DOM changes
             const { nodeMap, fullText } = createVirtualTextMap(rootRef.current!);
 
-            const range = findRange(fullText, nodeMap, comment.quote, comment.occurrence);
+            // Strip HTML tags from quote before searching
+            const cleanQuote = stripHtmlTags(comment.quote);
+
+            const range = findRange(fullText, nodeMap, cleanQuote, comment.occurrence);
             if (range) {
                 highlightRange(range, comment);
             } else {
-                console.warn(`Could not find quote: "${comment.quote}" (occurrence ${comment.occurrence})`);
+                console.warn(`Could not find quote: "${cleanQuote}" (original: "${comment.quote}") (occurrence ${comment.occurrence})`);
             }
         });
     }, [rootRef, comments]);

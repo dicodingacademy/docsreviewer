@@ -1,43 +1,42 @@
 import type { Comment } from "~/types/docs";
+import { X, AlertTriangle, MessageSquare, FileText, LayoutList, Recycle, Scale, Lightbulb, Check, Circle, type LucideIcon } from "lucide-react";
 
 interface CommentTooltipProps {
     comment: Comment | null;
     targetRect: DOMRect | null;
     containerRef: React.RefObject<HTMLElement | null>;
+    onDismiss?: (commentId: string) => void;
+    onAccept?: (comment: Comment) => void;
 }
 
-export const CommentTooltip = ({ comment, targetRect, containerRef }: CommentTooltipProps) => {
+export const CommentTooltip = ({
+    comment,
+    targetRect,
+    containerRef,
+    onDismiss,
+    onAccept
+}: CommentTooltipProps) => {
     if (!comment || !targetRect || !containerRef.current) return null;
 
     // Viewport collision detection
     const tooltipWidth = 320;
-    const tooltipHeight = 200; // Approximate max height
-    const padding = 20;
-    const gap = 10;
+    const tooltipHeight = 200;
+    const padding = 16;
+    const gap = 8;
 
     // Default: Position below the element
     let left = targetRect.left + (targetRect.width / 2) - (tooltipWidth / 2);
     let top = targetRect.bottom + gap;
 
-    // Viewport-aware flip logic
-    // We need to check if the absolute position would render outside the viewport
-    // But since we are absolute, we need to calculate the viewport relative position
     if (typeof window !== 'undefined') {
         const containerRect = containerRef.current.getBoundingClientRect();
-
-        // Calculate where the tooltip would be in the viewport
         const viewportTop = containerRect.top + top;
         const viewportBottom = viewportTop + tooltipHeight;
 
-        const spaceBelow = window.innerHeight - viewportBottom;
-        const spaceAbove = containerRect.top + targetRect.top; // Space above the element in viewport
-
-        // If hits bottom of viewport, flip to top
         if (viewportBottom > window.innerHeight - padding) {
             top = targetRect.top - tooltipHeight - gap;
         }
 
-        // Horizontal clamping (relative to container)
         if (left < padding) {
             left = padding;
         } else if (left + tooltipWidth > containerRect.width - padding) {
@@ -45,53 +44,111 @@ export const CommentTooltip = ({ comment, targetRect, containerRef }: CommentToo
         }
     }
 
-    const getTypeColor = (type: string) => {
+    // Get type config
+    const getTypeConfig = (type: string, author: string) => {
+        const authorMatch = author?.match(/\(([A-Z]+)\)/);
+        const agentId = authorMatch ? authorMatch[1].toLowerCase() : '';
+
+        const configs: Record<string, { variant: string; Icon: LucideIcon; label: string }> = {
+            typo: { variant: 'destructive', Icon: X, label: 'Typo' },
+            eyd: { variant: 'destructive', Icon: FileText, label: 'EYD' },
+            tone: { variant: 'secondary', Icon: MessageSquare, label: 'Tone' },
+            fact: { variant: 'warning', Icon: AlertTriangle, label: 'Fact Check' },
+            structure: { variant: 'secondary', Icon: LayoutList, label: 'Structure' },
+            redundancy: { variant: 'warning', Icon: Recycle, label: 'Redundancy' },
+            bias: { variant: 'secondary', Icon: Scale, label: 'Bias' },
+        };
+
+        if (configs[agentId]) return configs[agentId];
+
         switch (type) {
-            case 'improvement': return 'bg-blue-50 border-blue-200 text-blue-800';
-            case 'typo': return 'bg-red-50 border-red-200 text-red-800';
-            case 'praise': return 'bg-green-50 border-green-200 text-green-800';
-            default: return 'bg-gray-50 border-gray-200 text-gray-800';
+            case 'typo': return { variant: 'destructive', Icon: X, label: 'Typo' };
+            case 'improvement': return { variant: 'default', Icon: Lightbulb, label: 'Suggestion' };
+            case 'praise': return { variant: 'success', Icon: Check, label: 'Great!' };
+            default: return { variant: 'secondary', Icon: Circle, label: 'Note' };
         }
     };
 
-    const getTypeLabel = (type: string) => {
-        return type.charAt(0).toUpperCase() + type.slice(1);
+    const typeConfig = getTypeConfig(comment.type, comment.author);
+
+    // shadcn-style badge variants
+    const getBadgeClasses = (variant: string) => {
+        switch (variant) {
+            case 'destructive':
+                return 'bg-destructive/10 text-destructive border-destructive/20';
+            case 'warning':
+                return 'bg-orange-100 text-orange-700 border-orange-200';
+            case 'success':
+                return 'bg-green-100 text-green-700 border-green-200';
+            case 'secondary':
+                return 'bg-secondary text-secondary-foreground border-border';
+            default:
+                return 'bg-primary/10 text-primary border-primary/20';
+        }
     };
 
     return (
         <div
-            className="absolute z-50 bg-white border border-gray-200 shadow-xl rounded-xl p-4 w-80 text-sm pointer-events-none transition-all duration-200"
-            style={{
-                left,
-                top,
-            }}
+            className="absolute z-50 w-80 animate-in fade-in-0 slide-in-from-top-2 duration-200"
+            style={{ left, top }}
+            onMouseEnter={(e) => e.stopPropagation()}
         >
-            <div className="flex justify-between items-start mb-3">
-                <div className="flex items-center gap-2">
-                    <span className="font-bold text-gray-900">{comment.author}</span>
-                    <span className={`text-[10px] px-2 py-0.5 rounded-full border font-medium ${getTypeColor(comment.type)}`}>
-                        {getTypeLabel(comment.type)}
-                    </span>
-                </div>
-                <span className="text-xs text-gray-400">
-                    {new Date(comment.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                </span>
-            </div>
-            <div className="space-y-3">
-                <div
-                    className="text-gray-700 prose prose-sm max-w-none prose-p:my-1 prose-ul:my-1 prose-li:my-0 leading-relaxed"
-                    dangerouslySetInnerHTML={{ __html: comment.text }}
-                />
-
-                {comment.suggestion && (
-                    <div className="bg-green-50 border border-green-100 rounded-lg p-2.5 mt-2">
-                        <div className="text-[10px] uppercase font-bold text-green-700 mb-1 tracking-wide">Suggested Change</div>
-                        <div
-                            className="text-gray-800 text-sm font-medium"
-                            dangerouslySetInnerHTML={{ __html: comment.suggestion }}
-                        />
+            {/* shadcn Card style */}
+            <div className="rounded-lg border bg-card text-card-foreground shadow-md">
+                {/* Header */}
+                <div className="flex items-center justify-between p-4 pb-2">
+                    <div className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium border ${getBadgeClasses(typeConfig.variant)}`}>
+                        <typeConfig.Icon className="w-3 h-3" />
+                        {typeConfig.label}
                     </div>
-                )}
+                    <button
+                        onClick={() => onDismiss?.(comment.id)}
+                        className="rounded-sm opacity-70 ring-offset-background transition-opacity hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2"
+                    >
+                        <X className="h-4 w-4" />
+                        <span className="sr-only">Close</span>
+                    </button>
+                </div>
+
+                {/* Content */}
+                <div className="p-4 pt-2 space-y-3">
+                    {/* Explanation */}
+                    <p
+                        className="text-sm text-muted-foreground leading-relaxed"
+                        dangerouslySetInnerHTML={{ __html: comment.text }}
+                    />
+
+                    {/* Suggestion box */}
+                    {comment.suggestion && (
+                        <div className="rounded-md border bg-muted/50 p-3">
+                            <p className="text-xs font-medium text-muted-foreground mb-1.5">
+                                Suggested fix
+                            </p>
+                            <p
+                                className="text-sm font-medium text-foreground"
+                                dangerouslySetInnerHTML={{ __html: comment.suggestion }}
+                            />
+                        </div>
+                    )}
+                </div>
+
+                {/* Footer */}
+                <div className="flex items-center justify-end gap-2 p-4 pt-0">
+                    <button
+                        onClick={() => onDismiss?.(comment.id)}
+                        className="inline-flex items-center justify-center rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 border border-input bg-background hover:bg-accent hover:text-accent-foreground h-9 px-4"
+                    >
+                        Dismiss
+                    </button>
+                    {comment.suggestion && (
+                        <button
+                            onClick={() => onAccept?.(comment)}
+                            className="inline-flex items-center justify-center rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 bg-primary text-primary-foreground hover:bg-primary/90 h-9 px-4"
+                        >
+                            Accept
+                        </button>
+                    )}
+                </div>
             </div>
         </div>
     );
