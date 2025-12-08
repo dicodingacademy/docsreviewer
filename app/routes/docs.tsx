@@ -90,6 +90,12 @@ export const loader = async ({ request }: Route.LoaderArgs) => {
 
 type AgentStatus = 'idle' | 'pending' | 'running' | 'completed' | 'failed';
 
+interface TokenUsage {
+    promptTokens: number;
+    completionTokens: number;
+    totalTokens: number;
+}
+
 export default function DocsPage({ loaderData, actionData }: Route.ComponentProps) {
     const { user } = loaderData;
     const doc = actionData?.doc || loaderData?.doc;
@@ -104,6 +110,13 @@ export default function DocsPage({ loaderData, actionData }: Route.ComponentProp
         AGENT_LIST.reduce((acc, agent) => ({ ...acc, [agent.id]: 'idle' }), {} as Record<AgentId, AgentStatus>)
     );
     const [queueStarted, setQueueStarted] = useState(false);
+
+    // Token usage and summary tracking
+    const [tokenUsage, setTokenUsage] = useState<TokenUsage>({ promptTokens: 0, completionTokens: 0, totalTokens: 0 });
+    const [agentCommentCounts, setAgentCommentCounts] = useState<Record<AgentId, number>>(
+        AGENT_LIST.reduce((acc, agent) => ({ ...acc, [agent.id]: 0 }), {} as Record<AgentId, number>)
+    );
+    const [summaryExpanded, setSummaryExpanded] = useState(true);
 
     const docRef = useRef<HTMLDivElement>(null);
     const containerRef = useRef<HTMLDivElement>(null);
@@ -140,10 +153,31 @@ export default function DocsPage({ loaderData, actionData }: Route.ComponentProp
                     if (!response.ok) throw new Error("API failed");
 
                     const data = await response.json();
-                    if (data.comments) {
-                        setComments(prev => [...prev, ...data.comments]);
+
+                    if (data.error) {
+                        throw new Error(data.error);
                     }
-                    updateAgentStatus(nextAgent.id, 'completed');
+
+                    // Track token usage
+                    if (data.tokenUsage) {
+                        setTokenUsage(prev => ({
+                            promptTokens: prev.promptTokens + data.tokenUsage.promptTokens,
+                            completionTokens: prev.completionTokens + data.tokenUsage.completionTokens,
+                            totalTokens: prev.totalTokens + data.tokenUsage.totalTokens
+                        }));
+                    }
+
+                    if (data.comments) {
+                        console.log(`Agent ${nextAgent.id} returned ${data.comments.length} comments.`);
+                        setComments(prev => [...prev, ...data.comments]);
+                        setAgentCommentCounts(prev => ({ ...prev, [nextAgent.id]: data.comments.length }));
+                        updateAgentStatus(nextAgent.id, 'completed');
+                    } else {
+                        console.log(`Agent ${nextAgent.id} returned empty comments.`);
+                        // Empty comments but success
+                        setAgentCommentCounts(prev => ({ ...prev, [nextAgent.id]: 0 }));
+                        updateAgentStatus(nextAgent.id, 'completed');
+                    }
                 } catch (err) {
                     console.error(`Agent ${nextAgent.id} failed:`, err);
                     updateAgentStatus(nextAgent.id, 'failed');
@@ -183,7 +217,10 @@ export default function DocsPage({ loaderData, actionData }: Route.ComponentProp
     const isLoadingDoc = !doc && docUrl && !error;
 
     // Are any agents strictly running?
-    const isAnyAgentRunning = Object.values(agentStatuses).some(s => s === 'running' || s === 'pending');
+    // We show the widget if queue started and (running OR pending OR failed agents exist)
+    // Actually, we probably always want to show it once started until user dismisses, 
+    // but for now let's keep it visible if ANY work is happening or HAS FAILED.
+    const isWorkingOrHasFailed = Object.values(agentStatuses).some(s => s === 'running' || s === 'pending' || s === 'failed');
 
     return (
         <div className="min-h-screen bg-background font-sans text-foreground">
@@ -253,37 +290,209 @@ export default function DocsPage({ loaderData, actionData }: Route.ComponentProp
                         </div>
                     )}
 
-                    {/* Agents Status Overlay */}
-                    {queueStarted && isAnyAgentRunning && (
-                        <div className="absolute top-4 right-4 z-50 w-72 bg-background/95 backdrop-blur-sm border border-border rounded-lg shadow-lg p-4">
-                            <h3 className="text-sm font-semibold mb-3 flex items-center gap-2">
-                                <span className="relative flex h-2 w-2">
-                                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-green-400 opacity-75"></span>
-                                    <span className="relative inline-flex rounded-full h-2 w-2 bg-green-500"></span>
-                                </span>
-                                AI Editors Working
-                            </h3>
-                            <div className="space-y-3">
-                                {AGENT_LIST.map(agent => (
-                                    <div key={agent.id} className="flex items-center justify-between text-sm">
-                                        <div className="flex items-center gap-2">
-                                            <span className={`w-2 h-2 rounded-full ${agentStatuses[agent.id] === 'running' ? 'bg-blue-500 animate-pulse' :
-                                                    agentStatuses[agent.id] === 'completed' ? 'bg-green-500' :
-                                                        agentStatuses[agent.id] === 'failed' ? 'bg-red-500' :
-                                                            'bg-gray-300'
-                                                }`} />
-                                            <span className={agentStatuses[agent.id] === 'running' ? 'font-medium' : 'text-muted-foreground'}>
-                                                {agent.name}
-                                            </span>
+                    {/* Agents Status Overlay - Google Docs Style */}
+                    {queueStarted && (() => {
+                        const completedCount = Object.values(agentStatuses).filter(s => s === 'completed').length;
+                        const failedCount = Object.values(agentStatuses).filter(s => s === 'failed').length;
+                        const isAllDone = completedCount + failedCount === AGENT_LIST.length;
+                        const totalComments = Object.values(agentCommentCounts).reduce((sum, count) => sum + count, 0);
+
+                        // Format token count with K suffix for large numbers
+                        const formatTokens = (count: number) => {
+                            if (count >= 1000) return `${(count / 1000).toFixed(1)}K`;
+                            return count.toString();
+                        };
+
+                        // Collapsed/Minimized View
+                        if (!summaryExpanded) {
+                            return (
+                                <div className="fixed bottom-6 right-6 z-50 animate-in slide-in-from-bottom-2 duration-200">
+                                    <button
+                                        onClick={() => setSummaryExpanded(true)}
+                                        className="flex items-center gap-2.5 px-4 py-2.5 bg-white rounded-full shadow-[0_1px_3px_0_rgba(60,64,67,0.3),0_4px_8px_3px_rgba(60,64,67,0.15)] hover:shadow-[0_1px_3px_0_rgba(60,64,67,0.4),0_6px_12px_4px_rgba(60,64,67,0.2)] transition-shadow"
+                                    >
+                                        {!isAllDone ? (
+                                            <>
+                                                <svg className="w-4 h-4 animate-spin" viewBox="0 0 24 24" fill="none">
+                                                    <circle cx="12" cy="12" r="10" stroke="#dadce0" strokeWidth="3" />
+                                                    <path d="M12 2a10 10 0 0 1 10 10" stroke="#1a73e8" strokeWidth="3" strokeLinecap="round" />
+                                                </svg>
+                                                <span className="text-[13px] font-medium text-[#202124]">
+                                                    Reviewing... {Math.round((completedCount / AGENT_LIST.length) * 100)}%
+                                                </span>
+                                            </>
+                                        ) : (
+                                            <>
+                                                <div className="w-4 h-4 rounded-full bg-[#e6f4ea] flex items-center justify-center">
+                                                    <svg className="w-2.5 h-2.5 text-[#1e8e3e]" viewBox="0 0 24 24" fill="currentColor">
+                                                        <path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" />
+                                                    </svg>
+                                                </div>
+                                                <span className="text-[13px] font-medium text-[#202124]">
+                                                    {totalComments} issues found
+                                                </span>
+                                            </>
+                                        )}
+                                        {/* Expand icon */}
+                                        <svg className="w-4 h-4 text-[#5f6368]" viewBox="0 0 24 24" fill="currentColor">
+                                            <path d="M12 8l-6 6 1.41 1.41L12 10.83l4.59 4.58L18 14z" />
+                                        </svg>
+                                    </button>
+                                </div>
+                            );
+                        }
+
+                        // Expanded View
+                        return (
+                            <div className="fixed bottom-6 right-6 z-50 w-[340px] animate-in slide-in-from-bottom-4 duration-300 fade-in">
+                                <div className="bg-white rounded-lg shadow-[0_1px_3px_0_rgba(60,64,67,0.3),0_4px_8px_3px_rgba(60,64,67,0.15)] overflow-hidden">
+                                    {/* Header - Changes based on completion state */}
+                                    <div className="px-4 py-3 border-b border-gray-100 flex items-center justify-between">
+                                        <div className="flex items-center gap-3">
+                                            {!isAllDone ? (
+                                                <>
+                                                    {/* Google-style spinner */}
+                                                    <div className="relative w-5 h-5">
+                                                        <svg className="animate-spin" viewBox="0 0 24 24" fill="none">
+                                                            <circle cx="12" cy="12" r="10" stroke="#dadce0" strokeWidth="3" />
+                                                            <path d="M12 2a10 10 0 0 1 10 10" stroke="#1a73e8" strokeWidth="3" strokeLinecap="round" />
+                                                        </svg>
+                                                    </div>
+                                                    <span className="text-[14px] font-medium text-[#202124]">Reviewing document...</span>
+                                                </>
+                                            ) : (
+                                                <>
+                                                    {/* Checkmark icon */}
+                                                    <div className="w-5 h-5 rounded-full bg-[#e6f4ea] flex items-center justify-center">
+                                                        <svg className="w-3 h-3 text-[#1e8e3e]" viewBox="0 0 24 24" fill="currentColor">
+                                                            <path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" />
+                                                        </svg>
+                                                    </div>
+                                                    <span className="text-[14px] font-medium text-[#202124]">Review Complete</span>
+                                                </>
+                                            )}
                                         </div>
-                                        <span className="text-xs text-muted-foreground capitalize">
-                                            {agentStatuses[agent.id]}
-                                        </span>
+                                        <div className="flex items-center gap-1">
+                                            {/* Minimize button */}
+                                            <button
+                                                onClick={() => setSummaryExpanded(false)}
+                                                className="p-1.5 rounded-full hover:bg-gray-100 transition-colors text-[#5f6368]"
+                                                title="Minimize"
+                                            >
+                                                <svg className="w-4 h-4" viewBox="0 0 24 24" fill="currentColor">
+                                                    <path d="M19 13H5v-2h14v2z" />
+                                                </svg>
+                                            </button>
+                                            {/* Close button */}
+                                            <button
+                                                onClick={() => setQueueStarted(false)}
+                                                className="p-1.5 rounded-full hover:bg-gray-100 transition-colors text-[#5f6368]"
+                                                title="Close"
+                                            >
+                                                <svg className="w-4 h-4" viewBox="0 0 24 24" fill="currentColor">
+                                                    <path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z" />
+                                                </svg>
+                                            </button>
+                                        </div>
                                     </div>
-                                ))}
+
+                                    {/* Content */}
+                                    <div className="px-4 py-3">
+                                        {/* Summary Section - Only shown when complete */}
+                                        {isAllDone && (
+                                            <div className="mb-3 pb-3 border-b border-gray-100">
+                                                {/* Total Comments Found */}
+                                                <div className="flex items-center justify-between mb-2">
+                                                    <span className="text-[13px] text-[#5f6368]">Issues found</span>
+                                                    <span className="text-[14px] font-semibold text-[#202124]">{totalComments}</span>
+                                                </div>
+
+                                                {/* Token Usage */}
+                                                <div className="bg-[#f8f9fa] rounded-lg p-2.5 space-y-1.5">
+                                                    <div className="flex items-center justify-between">
+                                                        <span className="text-[11px] text-[#5f6368] flex items-center gap-1.5">
+                                                            <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                                                                <circle cx="12" cy="12" r="10" />
+                                                                <path d="M12 6v6l4 2" />
+                                                            </svg>
+                                                            Token Usage
+                                                        </span>
+                                                        <span className="text-[11px] font-medium text-[#202124]">
+                                                            {formatTokens(tokenUsage.totalTokens)} total
+                                                        </span>
+                                                    </div>
+                                                    <div className="flex gap-3 text-[10px] text-[#80868b]">
+                                                        <span>Input: {formatTokens(tokenUsage.promptTokens)}</span>
+                                                        <span>Output: {formatTokens(tokenUsage.completionTokens)}</span>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        )}
+
+                                        {/* Agent List - Vertical style like Google Docs suggestions */}
+                                        <div className="space-y-1">
+                                            {AGENT_LIST.map(agent => (
+                                                <div
+                                                    key={agent.id}
+                                                    className={`
+                                                        flex items-center gap-3 px-2 py-1.5 rounded transition-all duration-200
+                                                        ${agentStatuses[agent.id] === 'running' ? 'bg-[#e8f0fe]' : 'hover:bg-gray-50'}
+                                                    `}
+                                                >
+                                                    {/* Status Icon */}
+                                                    <div className="w-5 h-5 flex items-center justify-center flex-shrink-0">
+                                                        {agentStatuses[agent.id] === 'running' ? (
+                                                            <svg className="w-4 h-4 animate-spin" viewBox="0 0 24 24" fill="none">
+                                                                <circle cx="12" cy="12" r="10" stroke="#c2e7ff" strokeWidth="3" />
+                                                                <path d="M12 2a10 10 0 0 1 10 10" stroke="#1a73e8" strokeWidth="3" strokeLinecap="round" />
+                                                            </svg>
+                                                        ) : agentStatuses[agent.id] === 'completed' ? (
+                                                            <svg className="w-4 h-4 text-[#1e8e3e]" viewBox="0 0 24 24" fill="currentColor">
+                                                                <path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" />
+                                                            </svg>
+                                                        ) : agentStatuses[agent.id] === 'failed' ? (
+                                                            <svg className="w-4 h-4 text-[#d93025]" viewBox="0 0 24 24" fill="currentColor">
+                                                                <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z" />
+                                                            </svg>
+                                                        ) : (
+                                                            <div className="w-2 h-2 rounded-full bg-[#dadce0]" />
+                                                        )}
+                                                    </div>
+
+                                                    <span className={`text-[13px] flex-1 truncate transition-colors duration-200
+                                                        ${agentStatuses[agent.id] === 'running' ? 'text-[#1a73e8] font-medium' :
+                                                            agentStatuses[agent.id] === 'completed' ? 'text-[#5f6368]' :
+                                                                agentStatuses[agent.id] === 'failed' ? 'text-[#d93025]' :
+                                                                    'text-[#80868b]'}
+                                                    `}>
+                                                        {agent.name}
+                                                    </span>
+
+                                                    {/* Status text / Comment count */}
+                                                    <span className="text-[11px] text-[#80868b] flex-shrink-0">
+                                                        {agentStatuses[agent.id] === 'running' ? 'Checking...' :
+                                                            agentStatuses[agent.id] === 'completed' ?
+                                                                (agentCommentCounts[agent.id] > 0 ? `${agentCommentCounts[agent.id]} issues` : 'No issues') :
+                                                                agentStatuses[agent.id] === 'failed' ? 'Failed' : 'Waiting'}
+                                                    </span>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    </div>
+
+                                    {/* Progress Bar - Google blue style (hide when complete) */}
+                                    {!isAllDone && (
+                                        <div className="h-1 bg-[#e8eaed]">
+                                            <div
+                                                className="h-full bg-[#1a73e8] transition-all duration-500 ease-out"
+                                                style={{ width: `${(completedCount / AGENT_LIST.length) * 100}%` }}
+                                            />
+                                        </div>
+                                    )}
+                                </div>
                             </div>
-                        </div>
-                    )}
+                        );
+                    })()}
 
                     {/* Error State */}
                     {error && (
