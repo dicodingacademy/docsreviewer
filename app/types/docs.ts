@@ -209,6 +209,7 @@ export interface Comment {
     id: string;
     author: string;
     text: string;
+    suggestion?: string;
     quote: string;
     occurrence: number;
     timestamp: string;
