@@ -2,6 +2,17 @@ import type { Comment } from "~/types/docs";
 import { GoogleGenAI, Type, type Schema } from "@google/genai";
 import { AGENT_LIST, type AgentId } from "~/types/agents";
 
+export interface TokenUsage {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+}
+
+export interface AnalyzeResult {
+  comments: Comment[];
+  tokenUsage: TokenUsage;
+}
+
 const genAI = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY || "",
 });
@@ -15,7 +26,7 @@ const BASE_INSTRUCTION = `
 
 4.1. AKURASI FIELD "quote" (SANGAT PENTING)
 - Field "quote" harus berisi potongan teks yang:
-  - Diambil **langsung** dari salah satu field "text" di blok TOON.
+  - Diambil **langsung** dari salah satu field "text" di blok JSON.
   - **Harus sama persis** karakter per karakter (EXACT MATCH), termasuk spasi dan tanda baca.
 - Dilarang:
   - Mengubah, menyederhanakan, atau memparafrase isi teks untuk "quote".
@@ -33,19 +44,16 @@ const BASE_INSTRUCTION = `
   - Misal: Satu kalimat bisa punya komentar "Tone" untuk keseluruhan kalimat, dan komentar "Typo" untuk satu kata di dalamnya. Ini DIIZINKAN.
 
 4.3. TONE KOMENTAR (FRIENDLY, DIRECT, ACTIONABLE)
-- Nada bicara: Professional tapi tidak kaku (seperti senior editor yang sedang mentoring).
-- Hindari basa-basi (Langsung ke poin masalah).
-- Berikan **SOLUSI** atau **CONTOH PERBAIKAN**, bukan hanya menyalahkan.
-  - Buruk: "Ini kalimatnya salah."
-  - Bagus: "Kalimat ini agak rancu, coba ubah jadi: '...'"
+- Nada bicara: Professional tapi tidak kaku.
+- **text**: Jelaskan MENGAPA ini salah atau perlu diubah.
+- **suggestion**: Berikan SOLUSI perbaikannya dalam format HTML.
 
-4.4. FORMAT KOMENTAR
-- Gunakan **HTML** simple untuk styling di dalam "text":
-  - \`<strong>tebal</strong>\` untuk penekanan.
-  - \`<em>miring</em>\` untuk contoh kata asing atau yang salah.
-  - \`<ul><li>...</li></ul>\` untuk poin-poin.
-  - \`<br>\` untuk baris baru.
-- JANGAN pakai Markdown (bold**, *italic*) karena tidak akan di-render.
+4.4. STRUKTUR FIELDS (PENTING)
+- field "text": PENJELASAN (Boleh HTML simple). "Kata ini <strong>tidak baku</strong>."
+- field "suggestion": SOLUSI KOREKSI (HTML). "<strong>Analisis</strong>"
+  - Gunakan tag \`<strong>\` untuk highlight perubahannya.
+  - Jika "praise", suggestion boleh dikosongkan atau isi dengan icon/emoji.
+  - JANGAN gabung penjelasan dan solusi di satu field.
 `;
 
 // --- AGENT 1: TYPO CHECKER ---
@@ -150,11 +158,111 @@ TIPE KOMENTAR: "typo" atau "improvement"
 ${BASE_INSTRUCTION}
 `;
 
+// --- AGENT 5: STRUCTURE CHECKER ---
+const INSTRUCTION_STRUCTURE = `
+Kamu adalah **Agent Structure Checker**. Kamu fokus pada organisasi dan alur dokumen secara keseluruhan.
+
+TUGAS UTAMA:
+1. **Hierarki Heading**:
+   - Cek apakah heading mengikuti urutan yang benar (H1 → H2 → H3, tidak loncat).
+   - Apakah ada section tanpa heading yang seharusnya punya.
+2. **Paragraf & Flow**:
+   - Paragraf yang terlalu panjang (lebih dari 5-6 kalimat) harus dipecah.
+   - Paragraf yang terlalu pendek (1 kalimat saja) dan bisa digabung.
+   - Transisi antar section yang kurang smooth.
+3. **Kelengkapan Struktur**:
+   - Apakah ada intro/pembuka yang jelas?
+   - Apakah ada kesimpulan/penutup?
+   - Numbered list yang tidak urut atau tidak lengkap.
+4. **Konsistensi Format**:
+   - Bullet vs numbered list yang tidak konsisten dalam konteks sama.
+
+CONTOH OUTPUT YANG BAIK:
+- "Section ini melompat dari H2 langsung ke H4. Tambahkan H3 untuk hierarki yang lebih baik."
+- "Paragraf ini terlalu panjang (8 kalimat). Pecah menjadi 2 paragraf untuk keterbacaan."
+
+IGNORE:
+- Typo, EYD, atau masalah bahasa (serahkan ke agent lain).
+
+TIPE KOMENTAR: "improvement"
+
+${BASE_INSTRUCTION}
+`;
+
+// --- AGENT 6: REDUNDANCY CHECKER ---
+const INSTRUCTION_REDUNDANCY = `
+Kamu adalah **Agent Redundancy Checker**. Kamu adalah editor yang fokus membuat tulisan lebih concise dan efisien.
+
+TUGAS UTAMA:
+1. **Pengulangan Ide**:
+   - Temukan kalimat atau paragraf yang mengulang ide yang sama dengan kata berbeda.
+   - Contoh: "Sangat penting sekali" (redundant), "Para siswa-siswa" (redundant).
+2. **Filler Words**:
+   - Kata-kata yang bisa dihapus tanpa mengubah makna: "sebenarnya", "pada dasarnya", "yang mana".
+   - Frasa yang bisa disederhanakan: "dalam rangka untuk" → "untuk".
+3. **Over-explanation**:
+   - Penjelasan yang terlalu panjang untuk konsep sederhana.
+   - Contoh yang terlalu banyak untuk satu poin.
+4. **Kata yang Terlalu Sering Dipakai**:
+   - Kata yang muncul berulang kali dalam jarak dekat.
+
+CONTOH OUTPUT YANG BAIK:
+- Quote: "sangat penting sekali" → "Redundan. Cukup gunakan 'sangat penting' atau 'penting sekali'."
+- Quote: "yang mana hal tersebut" → "Bisa disederhanakan menjadi 'yang' saja."
+
+IGNORE:
+- Pengulangan yang disengaja untuk emphasis (rhetorical device).
+- Typo atau EYD.
+
+TIPE KOMENTAR: "improvement"
+
+${BASE_INSTRUCTION}
+`;
+
+// --- AGENT 7: BIAS & INCLUSIVITY ---
+const INSTRUCTION_BIAS = `
+Kamu adalah **Agent Bias & Inclusivity Checker**. Kamu memastikan bahasa yang digunakan inklusif dan tidak bias.
+
+TUGAS UTAMA:
+1. **Gender Bias**:
+   - Penggunaan "dia" yang mengasumsikan gender tertentu.
+   - "Businessman" → "Pebisnis" atau "Pengusaha".
+   - "Ibu rumah tangga" untuk semua yang mengurus rumah.
+2. **Ableist Language**:
+   - "Buta" untuk "tidak tahu" (buta huruf → literasi rendah).
+   - "Tuli" sebagai metafora negatif.
+   - "Gila" atau "idiot" sebagai hiperbola.
+3. **Stereotyping**:
+   - Asumsi tentang usia, suku, agama, atau latar belakang.
+   - Generalisasi yang berlebihan tentang kelompok tertentu.
+4. **Bahasa Inklusif**:
+   - Sarankan alternatif yang lebih netral dan inklusif.
+   - "Orang tua murid" → "Wali murid" (lebih inklusif).
+
+CONTOH OUTPUT YANG BAIK:
+- Quote: "Seorang businessman yang sukses" → "Pertimbangkan menggunakan 'pebisnis' atau 'pengusaha' yang lebih netral gender."
+- Quote: "Jangan buta terhadap masalah ini" → "Hindari menggunakan 'buta' sebagai metafora. Gunakan 'mengabaikan' atau 'tidak peka'."
+
+CATATAN PENTING:
+- Berikan saran dengan nada edukatif, bukan menghakimi.
+- Jelaskan MENGAPA alternatif lebih baik.
+- Jika tidak ada masalah inklusivitas, kembalikan array kosong.
+
+TIPE KOMENTAR: "improvement"
+
+${BASE_INSTRUCTION}
+`;
+
+
+
 const AGENT_CONFIGS: Record<AgentId, string> = {
   typo: INSTRUCTION_TYPO,
   tone: INSTRUCTION_TONE,
   fact: INSTRUCTION_FACT,
-  eyd: INSTRUCTION_EYD
+  eyd: INSTRUCTION_EYD,
+  structure: INSTRUCTION_STRUCTURE,
+  redundancy: INSTRUCTION_REDUNDANCY,
+  bias: INSTRUCTION_BIAS
 };
 
 const AGENTS = AGENT_LIST.map(a => ({
@@ -187,21 +295,28 @@ const chunkText = (text: string, size: number): string[] => {
   return chunks;
 };
 
-export const analyzeDocument = async (text: string, agentId?: AgentId): Promise<Comment[]> => {
+export const analyzeDocument = async (text: string, agentId?: AgentId): Promise<AnalyzeResult> => {
+  // Initialize token usage tracking
+  let totalPromptTokens = 0;
+  let totalCompletionTokens = 0;
+
   if (!process.env.GEMINI_API_KEY) {
     console.warn("GEMINI_API_KEY is not set. Returning mock response.");
     await new Promise((resolve) => setTimeout(resolve, 1000));
-    return [
-      {
-        id: crypto.randomUUID(),
-        author: "System",
-        text: "AI Review is disabled. Please set GEMINI_API_KEY environment variable.",
-        quote: text.slice(0, 20),
-        occurrence: 1,
-        timestamp: new Date().toISOString(),
-        type: 'other',
-      }
-    ];
+    return {
+      comments: [
+        {
+          id: crypto.randomUUID(),
+          author: "System",
+          text: "AI Review is disabled. Please set GEMINI_API_KEY environment variable.",
+          quote: text.slice(0, 20),
+          occurrence: 1,
+          timestamp: new Date().toISOString(),
+          type: 'other',
+        }
+      ],
+      tokenUsage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 }
+    };
   }
 
   try {
@@ -216,10 +331,10 @@ export const analyzeDocument = async (text: string, agentId?: AgentId): Promise<
             description: "A list of comment objects.",
             items: {
               type: Type.OBJECT,
-              required: ["text", "quote", "type"], // Relaxed required fields, logic handles rest
+              required: ["text", "quote", "type"],
               properties: {
-                // ID we will generate manually if missing
-                text: { type: Type.STRING },
+                text: { type: Type.STRING, description: "The explanation or analysis of the issue." },
+                suggestion: { type: Type.STRING, description: "The specific HTML correction or improvement (e.g. <strong>corrected word</strong>)." },
                 quote: { type: Type.STRING },
                 occurrence: { type: Type.INTEGER },
                 type: {
@@ -258,15 +373,37 @@ export const analyzeDocument = async (text: string, agentId?: AgentId): Promise<
             contents: [{ role: 'user', parts: [{ text: chunk }] }],
           });
 
-          const responseText = result.text;
-          if (!responseText) return [];
+          // Track token usage from the response
+          if (result.usageMetadata) {
+            totalPromptTokens += result.usageMetadata.promptTokenCount || 0;
+            totalCompletionTokens += result.usageMetadata.candidatesTokenCount || 0;
+          }
 
-          let responseData: { comments: any[] } | null = null;
-          try {
-            responseData = JSON.parse(responseText);
-          } catch (e) {
-            console.error(`Failed to parse JSON for chunk ${chunkIndex} agent ${agent.id}`, e);
+          const responseText = result.text;
+          console.log(`[Agent ${agent.id}] Raw Response:`, responseText?.slice(0, 200) + "..."); // Log first 200 chars
+
+          if (!responseText) {
+            console.log(`[Agent ${agent.id}] Empty response text.`);
             return [];
+          }
+
+          let responseData: { comments: Comment[] } | null = null;
+
+          try {
+            // Sanitize: Remove markdown code blocks if present
+            const jsonString = responseText.replace(/^```json\n|\n```$/g, '').trim();
+            responseData = JSON.parse(jsonString);
+          } catch (e) {
+            console.error(`Error parsing JSON from agent ${agent.id}:`, e);
+            // Fallback: Try finding JSON array pattern
+            const match = responseText.match(/\[.*\]/s);
+            if (match) {
+              try {
+                responseData = { comments: JSON.parse(match[0]) };
+              } catch (err) {
+                console.error("Fallback JSON parse failed", err);
+              }
+            }
           }
 
           if (responseData && Array.isArray(responseData.comments)) {
@@ -275,8 +412,7 @@ export const analyzeDocument = async (text: string, agentId?: AgentId): Promise<
               id: crypto.randomUUID(), // Always generate fresh ID
               timestamp: new Date().toISOString(),
               occurrence: c.occurrence || 1,
-              // Optional: Append agent ID to author or text for debugging
-              author: `AI (${agent.id.toUpperCase()})`
+              author: `AI (${agent.id.toUpperCase()})` // Appended agent ID
             }));
           }
           return [];
@@ -303,7 +439,14 @@ export const analyzeDocument = async (text: string, agentId?: AgentId): Promise<
       ))
     );
 
-    return uniqueComments as Comment[];
+    return {
+      comments: uniqueComments as Comment[],
+      tokenUsage: {
+        promptTokens: totalPromptTokens,
+        completionTokens: totalCompletionTokens,
+        totalTokens: totalPromptTokens + totalCompletionTokens
+      }
+    };
 
   } catch (error) {
     console.error("AI Review Error:", error);
