@@ -1,0 +1,14 @@
+export type AgentId = 'typo' | 'tone' | 'fact' | 'eyd';
+
+export interface AgentInfo {
+    id: AgentId;
+    name: string;
+    description: string;
+}
+
+export const AGENT_LIST: AgentInfo[] = [
+    { id: 'typo', name: 'Typo Checker', description: 'Fixes mechanical errors' },
+    { id: 'tone', name: 'Tone & Clarity', description: 'Improves flow and readability' },
+    { id: 'fact', name: 'Fact & Logic', description: 'Checks consistency' },
+    { id: 'eyd', name: 'EYD Expert', description: 'Enforces formal grammar' },
+];
