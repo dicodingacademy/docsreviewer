@@ -72,16 +72,32 @@ export const useCommentInjector = (
     const highlightRange = (range: Range, comment: Comment) => {
         const highlightId = `comment-${comment.id}`;
 
-        const getHighlightColor = (type: string) => {
-            switch (type) {
-                case 'improvement': return 'bg-blue-200/50 border-blue-500';
+        const getHighlightColor = (comment: Comment) => {
+            // Extract agent ID from author (e.g., "AI (TYPO)" -> "typo")
+            const authorMatch = comment.author?.match(/\(([A-Z]+)\)/);
+            const agentId = authorMatch ? authorMatch[1].toLowerCase() : '';
+
+            // Agent-specific colors
+            switch (agentId) {
                 case 'typo': return 'bg-red-200/50 border-red-500';
-                case 'praise': return 'bg-green-200/50 border-green-500';
-                default: return 'bg-yellow-200/50 border-yellow-500';
+                case 'tone': return 'bg-purple-200/50 border-purple-500';
+                case 'fact': return 'bg-orange-200/50 border-orange-500';
+                case 'eyd': return 'bg-cyan-200/50 border-cyan-500';
+                case 'structure': return 'bg-indigo-200/50 border-indigo-500';
+                case 'redundancy': return 'bg-amber-200/50 border-amber-500';
+                case 'bias': return 'bg-pink-200/50 border-pink-500';
+                default:
+                    // Fallback to type-based coloring
+                    switch (comment.type) {
+                        case 'improvement': return 'bg-blue-200/50 border-blue-500';
+                        case 'typo': return 'bg-red-200/50 border-red-500';
+                        case 'praise': return 'bg-green-200/50 border-green-500';
+                        default: return 'bg-yellow-200/50 border-yellow-500';
+                    }
             }
         };
 
-        const highlightClass = `comment-highlight ${getHighlightColor(comment.type)} border-b-2 cursor-pointer transition-colors hover:bg-opacity-70`;
+        const highlightClass = `comment-highlight ${getHighlightColor(comment)} border-b-2 cursor-pointer transition-colors hover:bg-opacity-70`;
 
         // Check if range is simple (same text node)
         if (range.startContainer === range.endContainer && range.startContainer.nodeType === Node.TEXT_NODE) {
