@@ -116,6 +116,9 @@ export default function DocsPage({ loaderData, actionData }: Route.ComponentProp
     const [agentCommentCounts, setAgentCommentCounts] = useState<Record<AgentId, number>>(
         AGENT_LIST.reduce((acc, agent) => ({ ...acc, [agent.id]: 0 }), {} as Record<AgentId, number>)
     );
+    const [agentErrors, setAgentErrors] = useState<Record<AgentId, string>>(
+        AGENT_LIST.reduce((acc, agent) => ({ ...acc, [agent.id]: '' }), {} as Record<AgentId, string>)
+    );
     const [summaryExpanded, setSummaryExpanded] = useState(true);
 
     const docRef = useRef<HTMLDivElement>(null);
@@ -178,8 +181,18 @@ export default function DocsPage({ loaderData, actionData }: Route.ComponentProp
                         setAgentCommentCounts(prev => ({ ...prev, [nextAgent.id]: 0 }));
                         updateAgentStatus(nextAgent.id, 'completed');
                     }
+
+                    // Check for any errors returned (partial failures)
+                    if (data.errors && data.errors.length > 0) {
+                        data.errors.forEach((err: { agentId: string; error: string }) => {
+                            console.warn(`Agent ${err.agentId} had error: ${err.error}`);
+                            setAgentErrors(prev => ({ ...prev, [err.agentId]: err.error }));
+                        });
+                    }
                 } catch (err) {
+                    const errorMessage = err instanceof Error ? err.message : 'Request failed';
                     console.error(`Agent ${nextAgent.id} failed:`, err);
+                    setAgentErrors(prev => ({ ...prev, [nextAgent.id]: errorMessage }));
                     updateAgentStatus(nextAgent.id, 'failed');
                 }
             }
@@ -206,6 +219,49 @@ export default function DocsPage({ loaderData, actionData }: Route.ComponentProp
         activeRect,
         injectComments,
     } = useCommentInjector(docRef, containerRef, comments);
+
+    // State to keep tooltip visible when hovering on it
+    const [isHoveringTooltip, setIsHoveringTooltip] = useState(false);
+    const hoverTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+
+    // Debounced hover handlers to prevent flicker
+    const handleTooltipMouseEnter = useCallback(() => {
+        if (hoverTimeoutRef.current) {
+            clearTimeout(hoverTimeoutRef.current);
+            hoverTimeoutRef.current = null;
+        }
+        setIsHoveringTooltip(true);
+    }, []);
+
+    const handleTooltipMouseLeave = useCallback(() => {
+        // Delay hiding to prevent flicker when moving between highlight and tooltip
+        hoverTimeoutRef.current = setTimeout(() => {
+            setIsHoveringTooltip(false);
+        }, 150);
+    }, []);
+
+    // Handler to dismiss a comment
+    const handleDismissComment = useCallback((commentId: string) => {
+        setComments(prev => prev.filter(c => c.id !== commentId));
+        // Remove the highlight from DOM
+        const highlights = document.querySelectorAll(`[data-comment-id="${commentId}"]`);
+        highlights.forEach(el => {
+            const parent = el.parentNode;
+            if (parent) {
+                while (el.firstChild) {
+                    parent.insertBefore(el.firstChild, el);
+                }
+                parent.removeChild(el);
+            }
+        });
+    }, []);
+
+    // Handler to accept a suggestion (for now, just dismiss)
+    const handleAcceptComment = useCallback((comment: Comment) => {
+        // TODO: In the future, this could apply the suggestion to the document
+        console.log('Accepted suggestion:', comment.suggestion);
+        handleDismissComment(comment.id);
+    }, [handleDismissComment]);
 
     useEffect(() => {
         if (doc) {
@@ -469,11 +525,18 @@ export default function DocsPage({ loaderData, actionData }: Route.ComponentProp
                                                     </span>
 
                                                     {/* Status text / Comment count */}
-                                                    <span className="text-[11px] text-[#80868b] flex-shrink-0">
+                                                    <span
+                                                        className="text-[11px] text-[#80868b] flex-shrink-0"
+                                                        title={agentStatuses[agent.id] === 'failed' && agentErrors[agent.id] ? agentErrors[agent.id] : undefined}
+                                                    >
                                                         {agentStatuses[agent.id] === 'running' ? 'Checking...' :
                                                             agentStatuses[agent.id] === 'completed' ?
                                                                 (agentCommentCounts[agent.id] > 0 ? `${agentCommentCounts[agent.id]} issues` : 'No issues') :
-                                                                agentStatuses[agent.id] === 'failed' ? 'Failed' : 'Waiting'}
+                                                                agentStatuses[agent.id] === 'failed' ? (
+                                                                    <span className="cursor-help underline decoration-dotted">
+                                                                        Failed {agentErrors[agent.id] ? '⚠' : ''}
+                                                                    </span>
+                                                                ) : 'Waiting'}
                                                     </span>
                                                 </div>
                                             ))}
@@ -528,12 +591,19 @@ export default function DocsPage({ loaderData, actionData }: Route.ComponentProp
                             <DocumentRenderer document={doc as any} ref={docRef} />
 
                             {/* Comments Layer */}
-                            {comments.length > 0 && (
-                                <CommentTooltip
-                                    comment={activeComment}
-                                    targetRect={activeRect}
-                                    containerRef={containerRef}
-                                />
+                            {(activeComment || isHoveringTooltip) && (
+                                <div
+                                    onMouseEnter={handleTooltipMouseEnter}
+                                    onMouseLeave={handleTooltipMouseLeave}
+                                >
+                                    <CommentTooltip
+                                        comment={activeComment}
+                                        targetRect={activeRect}
+                                        containerRef={containerRef}
+                                        onDismiss={handleDismissComment}
+                                        onAccept={handleAcceptComment}
+                                    />
+                                </div>
                             )}
                         </div>
                     )}
