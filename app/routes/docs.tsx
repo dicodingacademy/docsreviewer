@@ -1,12 +1,12 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import type { Route } from "./+types/docs";
 import { Form, Link, useFetcher, redirect, useSubmit } from "react-router";
 import { getGoogleDoc } from "~/services/google-docs.server";
 import { DocumentRenderer } from "~/components/docs/DocumentRenderer";
 import { useCommentInjector } from "~/hooks/useCommentInjector";
 import { CommentTooltip } from "~/components/docs/CommentTooltip";
-import { mockComments } from "~/data/mock-comments";
 import type { Comment } from "~/types/docs";
+import { AGENT_LIST, type AgentId } from "~/types/agents";
 import { getSession } from "~/lib/session.server";
 
 export function meta({ }: Route.MetaArgs) {
@@ -20,6 +20,40 @@ function extractDocumentId(url: string): string | null {
     const match = url.match(/\/d\/([a-zA-Z0-9-_]+)/);
     return match ? match[1] : url.length > 20 ? url : null; // Fallback to assuming it's an ID if long enough
 }
+
+export const action = async ({ request }: Route.ActionArgs) => {
+    // This action handles loading the doc, not the AI review
+    const session = await getSession(request.headers.get("Cookie"));
+    const user = session.get("user");
+    const formData = await request.formData();
+    const docUrl = formData.get("url") as string;
+
+    let doc = null;
+    let error = null;
+    let documentId = null;
+
+    if (docUrl) {
+        documentId = extractDocumentId(docUrl);
+        if (documentId && user) {
+            try {
+                doc = await getGoogleDoc(request, documentId);
+            } catch (e: any) {
+                console.error("Error loading doc:", e);
+                // Check for auth errors
+                if (e.message?.toLowerCase().includes("unauthorized") ||
+                    e.message?.toLowerCase().includes("token") ||
+                    e.status === 401) {
+                    throw redirect("/auth/google");
+                }
+                error = e.message || "Failed to load document";
+            }
+        } else if (!user && documentId) {
+            throw redirect("/auth/google");
+        }
+    }
+
+    return { doc, error, docUrl, user };
+};
 
 export const loader = async ({ request }: Route.LoaderArgs) => {
     const url = new URL(request.url);
@@ -54,36 +88,84 @@ export const loader = async ({ request }: Route.LoaderArgs) => {
     return { doc, error, docUrl, user };
 };
 
-export default function DocsPage({ loaderData }: Route.ComponentProps) {
-    const { doc, error, docUrl, user } = loaderData;
+type AgentStatus = 'idle' | 'pending' | 'running' | 'completed' | 'failed';
+
+export default function DocsPage({ loaderData, actionData }: Route.ComponentProps) {
+    const { user } = loaderData;
+    const doc = actionData?.doc || loaderData?.doc;
+    const error = actionData?.error || loaderData?.error;
+    const docUrl = actionData?.docUrl || loaderData?.docUrl;
+
+    // Comments state
     const [comments, setComments] = useState<Comment[]>([]);
+
+    // Agent Queue State
+    const [agentStatuses, setAgentStatuses] = useState<Record<AgentId, AgentStatus>>(
+        AGENT_LIST.reduce((acc, agent) => ({ ...acc, [agent.id]: 'idle' }), {} as Record<AgentId, AgentStatus>)
+    );
+    const [queueStarted, setQueueStarted] = useState(false);
+
     const docRef = useRef<HTMLDivElement>(null);
     const containerRef = useRef<HTMLDivElement>(null);
-    const fetcher = useFetcher();
-    const submit = useSubmit();
 
-    // Review status
-    const isReviewing = fetcher.state === "submitting" || fetcher.state === "loading";
-    const [hasReviewed, setHasReviewed] = useState(false);
+    // Helper to update specific agent status
+    const updateAgentStatus = (id: AgentId, status: AgentStatus) => {
+        setAgentStatuses(prev => ({ ...prev, [id]: status }));
+    };
 
-    // Auto-trigger review when doc is loaded
+    // Queue Manager
     useEffect(() => {
-        if (doc && doc.body?.content && !hasReviewed && !isReviewing && comments.length === 0) {
-            const textContent = JSON.stringify(doc.body.content);
-            fetcher.submit(
-                { textContent },
-                { method: "post", action: "/api/ai-review" }
-            );
-            setHasReviewed(true);
-        }
-    }, [doc, hasReviewed, isReviewing, comments.length, fetcher]);
+        if (!doc || !queueStarted) return;
 
-    // Handle review results
+        const runQueue = async () => {
+            const currentStatuses = agentStatuses;
+            const runningCount = Object.values(currentStatuses).filter(s => s === 'running').length;
+            const pendingAgents = AGENT_LIST.filter(a => currentStatuses[a.id] === 'pending');
+
+            if (runningCount < 2 && pendingAgents.length > 0) {
+                // Pick next agent
+                const nextAgent = pendingAgents[0];
+                updateAgentStatus(nextAgent.id, 'running');
+
+                try {
+                    const formData = new FormData();
+                    formData.append("textContent", JSON.stringify(doc.body?.content || []));
+                    formData.append("agentId", nextAgent.id);
+
+                    const response = await fetch("/api/ai-review", {
+                        method: "POST",
+                        body: formData,
+                    });
+
+                    if (!response.ok) throw new Error("API failed");
+
+                    const data = await response.json();
+                    if (data.comments) {
+                        setComments(prev => [...prev, ...data.comments]);
+                    }
+                    updateAgentStatus(nextAgent.id, 'completed');
+                } catch (err) {
+                    console.error(`Agent ${nextAgent.id} failed:`, err);
+                    updateAgentStatus(nextAgent.id, 'failed');
+                }
+            }
+        };
+
+        // Run queue logic whenever dependencies change
+        runQueue();
+
+    }, [doc, queueStarted, agentStatuses]); // Depends on statuses to trigger next item
+
+    // Auto-start queue when doc loads
     useEffect(() => {
-        if (fetcher.data?.comments) {
-            setComments((prev) => [...prev, ...fetcher.data.comments]);
+        if (doc && !queueStarted && comments.length === 0) {
+            // Reset statuses to pending to start
+            const initialStatuses = AGENT_LIST.reduce((acc, agent) => ({ ...acc, [agent.id]: 'pending' }), {} as Record<AgentId, AgentStatus>);
+            setAgentStatuses(initialStatuses);
+            setQueueStarted(true);
         }
-    }, [fetcher.data]);
+    }, [doc, queueStarted, comments.length]);
+
 
     const {
         activeComment,
@@ -93,15 +175,15 @@ export default function DocsPage({ loaderData }: Route.ComponentProps) {
 
     useEffect(() => {
         if (doc) {
-            // Small delay to ensure DOM is ready
-            const timer = setTimeout(() => {
-                injectComments();
-            }, 100);
+            const timer = setTimeout(() => injectComments(), 100);
             return () => clearTimeout(timer);
         }
     }, [doc, comments, injectComments]);
 
     const isLoadingDoc = !doc && docUrl && !error;
+
+    // Are any agents strictly running?
+    const isAnyAgentRunning = Object.values(agentStatuses).some(s => s === 'running' || s === 'pending');
 
     return (
         <div className="min-h-screen bg-background font-sans text-foreground">
@@ -121,13 +203,6 @@ export default function DocsPage({ loaderData }: Route.ComponentProps) {
                         {user ? (
                             <div className="flex items-center gap-3">
                                 <span className="text-sm text-muted-foreground hidden sm:inline-block">{user.name}</span>
-                                {user.picture ? (
-                                    <img src={user.picture} alt={user.name} className="w-8 h-8 rounded-full ring-2 ring-border" />
-                                ) : (
-                                    <div className="w-8 h-8 rounded-full bg-secondary flex items-center justify-center text-xs font-medium">
-                                        {user.name.charAt(0)}
-                                    </div>
-                                )}
                                 <Form action="/auth/logout" method="post">
                                     <button className="text-sm font-medium text-muted-foreground hover:text-foreground transition-colors">
                                         Sign out
@@ -146,7 +221,7 @@ export default function DocsPage({ loaderData }: Route.ComponentProps) {
             <main className="container mx-auto px-4 py-8 max-w-5xl">
                 {/* Input Section */}
                 <div className="mb-8 max-w-2xl mx-auto">
-                    <Form method="get" className="flex gap-2">
+                    <Form method="post" className="flex gap-2">
                         <div className="relative flex-1">
                             <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-muted-foreground">
                                 <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -178,15 +253,34 @@ export default function DocsPage({ loaderData }: Route.ComponentProps) {
                         </div>
                     )}
 
-                    {/* Loading State (Review) */}
-                    {isReviewing && (
-                        <div className="absolute inset-0 z-50 flex flex-col items-center justify-start pt-20 bg-background/60 backdrop-blur-sm rounded-lg">
-                            <div className="sticky top-24 flex items-center gap-3 bg-background border border-border px-6 py-4 rounded-full shadow-lg">
-                                <span className="relative flex h-3 w-3">
-                                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-blue-400 opacity-75"></span>
-                                    <span className="relative inline-flex rounded-full h-3 w-3 bg-blue-500"></span>
+                    {/* Agents Status Overlay */}
+                    {queueStarted && isAnyAgentRunning && (
+                        <div className="absolute top-4 right-4 z-50 w-72 bg-background/95 backdrop-blur-sm border border-border rounded-lg shadow-lg p-4">
+                            <h3 className="text-sm font-semibold mb-3 flex items-center gap-2">
+                                <span className="relative flex h-2 w-2">
+                                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-green-400 opacity-75"></span>
+                                    <span className="relative inline-flex rounded-full h-2 w-2 bg-green-500"></span>
                                 </span>
-                                <p className="text-sm font-medium">AI is reviewing content...</p>
+                                AI Editors Working
+                            </h3>
+                            <div className="space-y-3">
+                                {AGENT_LIST.map(agent => (
+                                    <div key={agent.id} className="flex items-center justify-between text-sm">
+                                        <div className="flex items-center gap-2">
+                                            <span className={`w-2 h-2 rounded-full ${agentStatuses[agent.id] === 'running' ? 'bg-blue-500 animate-pulse' :
+                                                    agentStatuses[agent.id] === 'completed' ? 'bg-green-500' :
+                                                        agentStatuses[agent.id] === 'failed' ? 'bg-red-500' :
+                                                            'bg-gray-300'
+                                                }`} />
+                                            <span className={agentStatuses[agent.id] === 'running' ? 'font-medium' : 'text-muted-foreground'}>
+                                                {agent.name}
+                                            </span>
+                                        </div>
+                                        <span className="text-xs text-muted-foreground capitalize">
+                                            {agentStatuses[agent.id]}
+                                        </span>
+                                    </div>
+                                ))}
                             </div>
                         </div>
                     )}
@@ -220,12 +314,12 @@ export default function DocsPage({ loaderData }: Route.ComponentProps) {
                     {doc && (
                         <div
                             ref={containerRef}
-                            className={`relative p-8 md:p-12 min-h-[800px] transition-opacity duration-300 ${isReviewing ? 'opacity-50 pointer-events-none select-none' : ''}`}
+                            className={`relative p-8 md:p-12 min-h-[800px] transition-opacity duration-300`}
                         >
                             <DocumentRenderer document={doc as any} ref={docRef} />
 
                             {/* Comments Layer */}
-                            {!isReviewing && (
+                            {comments.length > 0 && (
                                 <CommentTooltip
                                     comment={activeComment}
                                     targetRect={activeRect}
