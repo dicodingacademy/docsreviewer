@@ -77,10 +77,22 @@ export const CommentTooltip = ({ comment, targetRect, containerRef }: CommentToo
                     {new Date(comment.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                 </span>
             </div>
-            <div
-                className="text-gray-700 prose prose-sm max-w-none prose-p:my-1 prose-ul:my-1 prose-li:my-0"
-                dangerouslySetInnerHTML={{ __html: comment.text }}
-            />
+            <div className="space-y-3">
+                <div
+                    className="text-gray-700 prose prose-sm max-w-none prose-p:my-1 prose-ul:my-1 prose-li:my-0 leading-relaxed"
+                    dangerouslySetInnerHTML={{ __html: comment.text }}
+                />
+
+                {comment.suggestion && (
+                    <div className="bg-green-50 border border-green-100 rounded-lg p-2.5 mt-2">
+                        <div className="text-[10px] uppercase font-bold text-green-700 mb-1 tracking-wide">Suggested Change</div>
+                        <div
+                            className="text-gray-800 text-sm font-medium"
+                            dangerouslySetInnerHTML={{ __html: comment.suggestion }}
+                        />
+                    </div>
+                )}
+            </div>
         </div>
     );
 };
