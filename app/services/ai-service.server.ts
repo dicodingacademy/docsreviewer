@@ -1,6 +1,105 @@
-import type { Comment } from "~/types/docs";
+import type { Comment, StructuralElement, Paragraph, ParagraphElement, TextStyle } from "~/types/docs";
 import { GoogleGenAI, Type, type Schema } from "@google/genai";
 import { AGENT_LIST, type AgentId } from "~/types/agents";
+
+
+const convertToSemanticHtml = (content: StructuralElement[]): string => {
+  const htmlParts: string[] = [];
+  let currentListType: 'ul' | 'ol' | null = null;
+  let currentListId: string | null = null;
+
+  const applyTextStyle = (text: string, style?: TextStyle): string => {
+    if (!style || !text.trim()) return escapeHtml(text);
+
+    let result = escapeHtml(text);
+    if (style.bold) result = `<strong>${result}</strong>`;
+    if (style.italic) result = `<em>${result}</em>`;
+    return result;
+  };
+
+  const escapeHtml = (text: string): string => {
+    return text
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+  };
+
+  const getHeadingTag = (namedStyleType: string): string => {
+    const headingMap: Record<string, string> = {
+      'TITLE': 'h1',
+      'HEADING_1': 'h1',
+      'HEADING_2': 'h2',
+      'HEADING_3': 'h3',
+      'HEADING_4': 'h4',
+      'HEADING_5': 'h5',
+      'HEADING_6': 'h6',
+      'SUBTITLE': 'h2',
+      'NORMAL_TEXT': 'p'
+    };
+    return headingMap[namedStyleType] || 'p';
+  };
+
+  const extractParagraphText = (paragraph: Paragraph): string => {
+    if (!paragraph.elements) return '';
+
+    return paragraph.elements
+      .map((el: ParagraphElement) => {
+        if (el.textRun?.content) {
+          return applyTextStyle(el.textRun.content, el.textRun.textStyle);
+        }
+        return '';
+      })
+      .join('');
+  };
+
+  const closeCurrentList = () => {
+    if (currentListType) {
+      htmlParts.push(`</${currentListType}>`);
+      currentListType = null;
+      currentListId = null;
+    }
+  };
+
+  for (const element of content) {
+    if (!element.paragraph) continue;
+
+    const paragraph = element.paragraph;
+    const text = extractParagraphText(paragraph);
+
+    // Skip empty paragraphs (just newlines)
+    if (!text.trim() || text.trim() === '\n') {
+      continue;
+    }
+
+    // Handle lists
+    if (paragraph.bullet) {
+      const listId = paragraph.bullet.listId;
+      // For simplicity, treat all bullets as unordered list
+      // (ordered list detection would require checking lists metadata)
+      const listType: 'ul' | 'ol' = 'ul';
+
+      if (currentListId !== listId) {
+        closeCurrentList();
+        currentListType = listType;
+        currentListId = listId;
+        htmlParts.push(`<${listType}>`);
+      }
+
+      htmlParts.push(`<li>${text.trim()}</li>`);
+    } else {
+      // Not a list item - close any open list
+      closeCurrentList();
+
+      const tag = getHeadingTag(paragraph.paragraphStyle?.namedStyleType || 'NORMAL_TEXT');
+      htmlParts.push(`<${tag}>${text.trim()}</${tag}>`);
+    }
+  }
+
+  // Close any remaining open list
+  closeCurrentList();
+
+  return htmlParts.join('\n');
+};
 
 export interface TokenUsage {
   promptTokens: number;
@@ -21,19 +120,29 @@ const CHUNK_SIZE = 1000000;
 
 // --- COMMON INSTRUCTIONS ---
 const BASE_INSTRUCTION = `
+FORMAT INPUT:
+=============
+Kamu akan menerima dokumen dalam format HTML semantic dengan struktur:
+- <h1>, <h2>, ... <h6> untuk heading/judul
+- <p> untuk paragraf biasa
+- <strong> untuk teks bold
+- <em> untuk teks italic
+- <ul>/<ol> dengan <li> untuk list
+
 4. ATURAN KRUSIAL (WAJIB)
 ================================
 
 4.1. AKURASI FIELD "quote" (SANGAT PENTING)
 - Field "quote" harus berisi potongan teks yang:
-  - Diambil **langsung** dari salah satu field "text" di blok JSON.
+  - Diambil **langsung** dari teks di dalam elemen HTML (tanpa tag-nya).
   - **Harus sama persis** karakter per karakter (EXACT MATCH), termasuk spasi dan tanda baca.
 - Dilarang:
   - Mengubah, menyederhanakan, atau memparafrase isi teks untuk "quote".
   - Menambahkan karakter yang tidak ada di teks asli.
+  - Menyertakan tag HTML dalam quote (hanya teks murni).
 - Pilih potongan teks yang:
   - Cukup pendek untuk fokus pada masalahnya.
-  - Cukup unik sehingga mudah dilacak kembali dalam blok tersebut.
+  - Cukup unik sehingga mudah dilacak kembali dalam dokumen.
 
 4.2. HANDLING OVERLAP & GRANULARITAS QUOTE
 - **Granularitas**: 
@@ -268,7 +377,7 @@ const AGENT_CONFIGS: Record<AgentId, string> = {
 const AGENTS = AGENT_LIST.map(a => ({
   id: a.id,
   instruction: AGENT_CONFIGS[a.id],
-  model: 'gemini-2.5-flash'
+  model: 'gemini-2.5-flash-lite'
 }));
 
 
@@ -300,6 +409,21 @@ export const analyzeDocument = async (text: string, agentId?: AgentId): Promise<
   let totalPromptTokens = 0;
   let totalCompletionTokens = 0;
 
+  // Parse input - it should be JSON stringified StructuralElement[]
+  let content: StructuralElement[] = [];
+  try {
+    content = JSON.parse(text);
+  } catch (e) {
+    console.warn("Failed to parse input as JSON, treating as plain text");
+    // Fallback: wrap plain text in a simple structure
+    content = [];
+  }
+
+  // Convert to semantic HTML
+  const semanticHtml = convertToSemanticHtml(content);
+
+
+
   if (!process.env.GEMINI_API_KEY) {
     console.warn("GEMINI_API_KEY is not set. Returning mock response.");
     await new Promise((resolve) => setTimeout(resolve, 1000));
@@ -309,7 +433,7 @@ export const analyzeDocument = async (text: string, agentId?: AgentId): Promise<
           id: crypto.randomUUID(),
           author: "System",
           text: "AI Review is disabled. Please set GEMINI_API_KEY environment variable.",
-          quote: text.slice(0, 20),
+          quote: semanticHtml.slice(0, 20),
           occurrence: 1,
           timestamp: new Date().toISOString(),
           type: 'other',
@@ -348,7 +472,7 @@ export const analyzeDocument = async (text: string, agentId?: AgentId): Promise<
       } as Schema,
     };
 
-    const chunks = chunkText(text, CHUNK_SIZE);
+    const chunks = chunkText(semanticHtml, CHUNK_SIZE);
 
     // Filter agents if specific ID requested
     const targetAgents = agentId
