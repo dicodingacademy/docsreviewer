@@ -107,9 +107,15 @@ export interface TokenUsage {
   totalTokens: number;
 }
 
+export interface AgentError {
+  agentId: string;
+  error: string;
+}
+
 export interface AnalyzeResult {
   comments: Comment[];
   tokenUsage: TokenUsage;
+  errors: AgentError[];
 }
 
 const genAI = new GoogleGenAI({
@@ -120,6 +126,10 @@ const CHUNK_SIZE = 1000000;
 
 // --- COMMON INSTRUCTIONS ---
 const BASE_INSTRUCTION = `
+BAHASA OUTPUT:
+==============
+SEMUA respons WAJIB dalam Bahasa Indonesia. Jangan pernah menggunakan Bahasa Inggris untuk field "text" dan "suggestion".
+
 FORMAT INPUT:
 =============
 Kamu akan menerima dokumen dalam format HTML semantic dengan struktur:
@@ -144,10 +154,26 @@ Kamu akan menerima dokumen dalam format HTML semantic dengan struktur:
   - Cukup pendek untuk fokus pada masalahnya.
   - Cukup unik sehingga mudah dilacak kembali dalam dokumen.
 
-4.2. HANDLING OVERLAP & GRANULARITAS QUOTE
+4.2. BATASAN PANJANG QUOTE (SANGAT KRITIS - HARUS DIPATUHI!)
+⚠️ **PERINGATAN KERAS: Quote yang terlalu panjang akan DITOLAK!** ⚠️
+
+- **MAKSIMAL 10 KATA** untuk setiap quote. TIDAK ADA PENGECUALIAN!
+- Quote lebih dari 10 kata = GAGAL. Komentar akan dibuang.
+- Jika masalahnya pada 1 kata → quote **HANYA 1 kata itu**.
+- Jika masalahnya pada frasa → quote **frasa itu saja** (2-5 kata).
+- Jika masalahnya pada kalimat → ambil **bagian yang bermasalah saja** (maks 10 kata).
+- **DILARANG KERAS** mengquote seluruh kalimat atau paragraf.
+
+Contoh SALAH (AKAN DITOLAK): 
+"Dalam pengembangan sebuah aplikasi khususnya Android, salah satu proses yang akan kita lalui adalah menyusun tampilan aplikasi di dalam sebuah berkas xml."
+
+Contoh BENAR: 
+"berkas xml" (2 kata - fokus pada masalahnya)
+
+4.3. HANDLING OVERLAP & GRANULARITAS QUOTE
 - **Granularitas**: 
   - Jika masalahnya hanya pada satu kata (misal typo), quote **hanya kata itu**.
-  - Jika masalahnya pada alur/konteks, quote **frasa atau kalimat** yang relevan.
+  - Jika masalahnya pada alur/konteks, quote **frasa pendek** yang paling relevan.
 - **Overlap**:
   - Jangan ragu untuk mengomentari teks yang mungkin sudah dibahas aspek lain.
   - Misal: Satu kalimat bisa punya komentar "Tone" untuk keseluruhan kalimat, dan komentar "Typo" untuk satu kata di dalamnya. Ini DIIZINKAN.
@@ -423,7 +449,6 @@ export const analyzeDocument = async (text: string, agentId?: AgentId): Promise<
   const semanticHtml = convertToSemanticHtml(content);
 
 
-
   if (!process.env.GEMINI_API_KEY) {
     console.warn("GEMINI_API_KEY is not set. Returning mock response.");
     await new Promise((resolve) => setTimeout(resolve, 1000));
@@ -439,7 +464,8 @@ export const analyzeDocument = async (text: string, agentId?: AgentId): Promise<
           type: 'other',
         }
       ],
-      tokenUsage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 }
+      tokenUsage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+      errors: []
     };
   }
 
@@ -481,6 +507,9 @@ export const analyzeDocument = async (text: string, agentId?: AgentId): Promise<
 
     console.log(`Processing ${chunks.length} chunks with ${targetAgents.length} agents...`);
 
+    // Track errors from failed agents
+    const agentErrors: AgentError[] = [];
+
     // We process chunks, but for each chunk we run all agents in parallel.
     // Total calls = chunks.length * agents.length
 
@@ -503,46 +532,39 @@ export const analyzeDocument = async (text: string, agentId?: AgentId): Promise<
             totalCompletionTokens += result.usageMetadata.candidatesTokenCount || 0;
           }
 
-          const responseText = result.text;
-          console.log(`[Agent ${agent.id}] Raw Response:`, responseText?.slice(0, 200) + "..."); // Log first 200 chars
+          // Safely extract text from candidates
+          const responseText = result.candidates?.[0]?.content?.parts
+            ?.map(part => part.text)
+            .filter(Boolean)
+            .join('') ?? '';
+          const finishReason = result.candidates?.[0]?.finishReason;
 
           if (!responseText) {
-            console.log(`[Agent ${agent.id}] Empty response text.`);
+            console.log(`[Agent ${agent.id}] Empty response.`);
             return [];
           }
 
-          let responseData: { comments: Comment[] } | null = null;
-
-          try {
-            // Sanitize: Remove markdown code blocks if present
-            const jsonString = responseText.replace(/^```json\n|\n```$/g, '').trim();
-            responseData = JSON.parse(jsonString);
-          } catch (e) {
-            console.error(`Error parsing JSON from agent ${agent.id}:`, e);
-            // Fallback: Try finding JSON array pattern
-            const match = responseText.match(/\[.*\]/s);
-            if (match) {
-              try {
-                responseData = { comments: JSON.parse(match[0]) };
-              } catch (err) {
-                console.error("Fallback JSON parse failed", err);
-              }
-            }
-          }
-
+          // With responseMimeType: 'application/json', Gemini returns JSON string
+          const responseData: { comments: Comment[] } | null = JSON.parse(responseText);
           if (responseData && Array.isArray(responseData.comments)) {
+            console.log(`[Agent ${agent.id}] Parsed ${responseData.comments.length} comments`);
             return responseData.comments.map(c => ({
               ...c,
-              id: crypto.randomUUID(), // Always generate fresh ID
+              id: crypto.randomUUID(),
               timestamp: new Date().toISOString(),
               occurrence: c.occurrence || 1,
-              author: `AI (${agent.id.toUpperCase()})` // Appended agent ID
+              author: `AI (${agent.id.toUpperCase()})`
             }));
           }
           return [];
 
         } catch (error) {
+          const errorMessage = error instanceof Error ? error.message : 'Unknown error';
           console.error(`Error agent ${agent.id} chunk ${chunkIndex}:`, error);
+          agentErrors.push({
+            agentId: agent.id,
+            error: errorMessage
+          });
           return [];
         }
       });
@@ -557,11 +579,24 @@ export const analyzeDocument = async (text: string, agentId?: AgentId): Promise<
     // For now we keep them as agents might have different opinions. 
     // But we might want to filter exact duplicates.
 
-    const uniqueComments = allComments.filter((comment, index, self) =>
-      index === self.findIndex((c) => (
-        c.quote === comment.quote && c.text === comment.text
-      ))
-    );
+    // Helper to truncate long quotes (max 15 words, keep last 10)
+    const truncateQuote = (quote: string): string => {
+      const words = quote.trim().split(/\s+/);
+      if (words.length <= 15) return quote;
+      // Keep last 10 words (usually more specific/relevant)
+      return '...' + words.slice(-10).join(' ');
+    };
+
+    const uniqueComments = allComments
+      .map(comment => ({
+        ...comment,
+        quote: truncateQuote(comment.quote) // Truncate long quotes
+      }))
+      .filter((comment, index, self) =>
+        index === self.findIndex((c) => (
+          c.quote === comment.quote && c.text === comment.text
+        ))
+      );
 
     return {
       comments: uniqueComments as Comment[],
@@ -569,7 +604,8 @@ export const analyzeDocument = async (text: string, agentId?: AgentId): Promise<
         promptTokens: totalPromptTokens,
         completionTokens: totalCompletionTokens,
         totalTokens: totalPromptTokens + totalCompletionTokens
-      }
+      },
+      errors: agentErrors
     };
 
   } catch (error) {
