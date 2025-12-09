@@ -8,6 +8,8 @@ import { CommentTooltip } from "~/components/docs/CommentTooltip";
 import type { Comment } from "~/types/docs";
 import { AGENT_LIST, type AgentId } from "~/types/agents";
 import { getSession } from "~/lib/session.server";
+import { type AIProvider, PROVIDER_MODELS } from "~/services/providers/types";
+import { type TargetAudience, type TonePreference, AUDIENCE_OPTIONS, TONE_OPTIONS } from "~/types/review-context";
 
 export function meta({ }: Route.MetaArgs) {
     return [
@@ -120,6 +122,19 @@ export default function DocsPage({ loaderData, actionData }: Route.ComponentProp
         AGENT_LIST.reduce((acc, agent) => ({ ...acc, [agent.id]: '' }), {} as Record<AgentId, string>)
     );
     const [summaryExpanded, setSummaryExpanded] = useState(true);
+    const [selectedProvider, setSelectedProvider] = useState<AIProvider>('gemini');
+    const [selectedModel, setSelectedModel] = useState(PROVIDER_MODELS.gemini[0].id);
+
+    // Context options for AI review
+    const [targetAudience, setTargetAudience] = useState<TargetAudience>('general');
+    const [tonePreference, setTonePreference] = useState<TonePreference>('professional');
+    const [showContextOptions, setShowContextOptions] = useState(false);
+
+    // Update model when provider changes
+    const handleProviderChange = (newProvider: AIProvider) => {
+        setSelectedProvider(newProvider);
+        setSelectedModel(PROVIDER_MODELS[newProvider][0].id);
+    };
 
     const docRef = useRef<HTMLDivElement>(null);
     const containerRef = useRef<HTMLDivElement>(null);
@@ -147,6 +162,10 @@ export default function DocsPage({ loaderData, actionData }: Route.ComponentProp
                     const formData = new FormData();
                     formData.append("textContent", JSON.stringify(doc.body?.content || []));
                     formData.append("agentId", nextAgent.id);
+                    formData.append("provider", selectedProvider);
+                    formData.append("model", selectedModel);
+                    formData.append("targetAudience", targetAudience);
+                    formData.append("tonePreference", tonePreference);
 
                     const response = await fetch("/api/ai-review", {
                         method: "POST",
@@ -313,7 +332,7 @@ export default function DocsPage({ loaderData, actionData }: Route.ComponentProp
 
             <main className="container mx-auto px-4 py-8 max-w-5xl">
                 {/* Input Section */}
-                <div className="mb-8 max-w-2xl mx-auto">
+                <div className="mb-8 w-full mx-auto">
                     <Form method="post" className="flex gap-2">
                         <div className="relative flex-1">
                             <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-muted-foreground">
@@ -329,10 +348,96 @@ export default function DocsPage({ loaderData, actionData }: Route.ComponentProp
                                 className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 pl-9 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
                             />
                         </div>
+                        {/* Provider Selector */}
+                        <select
+                            value={selectedProvider}
+                            onChange={(e) => handleProviderChange(e.target.value as AIProvider)}
+                            className="h-10 rounded-md border border-input bg-background pl-3 pr-8 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 appearance-none bg-[url('data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2216%22%20height%3D%2216%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%2371717a%22%20stroke-width%3D%222%22%3E%3Cpath%20d%3D%22m6%209%206%206%206-6%22%2F%3E%3C%2Fsvg%3E')] bg-[length:16px] bg-[right_8px_center] bg-no-repeat"
+                        >
+                            <option value="gemini">🔷 Gemini</option>
+                            <option value="openai">🟢 OpenAI</option>
+                        </select>
+                        {/* Model Selector */}
+                        <select
+                            value={selectedModel}
+                            onChange={(e) => setSelectedModel(e.target.value)}
+                            className="h-10 rounded-md border border-input bg-background pl-3 pr-8 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 appearance-none bg-[url('data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2216%22%20height%3D%2216%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%2371717a%22%20stroke-width%3D%222%22%3E%3Cpath%20d%3D%22m6%209%206%206%206-6%22%2F%3E%3C%2Fsvg%3E')] bg-[length:16px] bg-[right_8px_center] bg-no-repeat"
+                        >
+                            {PROVIDER_MODELS[selectedProvider].map((m) => (
+                                <option key={m.id} value={m.id}>{m.name}</option>
+                            ))}
+                        </select>
                         <button type="submit" className="inline-flex items-center justify-center rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2">
                             Load Doc
                         </button>
                     </Form>
+
+                    {/* Context Options Toggle */}
+                    <div className="mt-3">
+                        <button
+                            type="button"
+                            onClick={() => setShowContextOptions(!showContextOptions)}
+                            className="flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground transition-colors"
+                        >
+                            <svg
+                                className={`w-4 h-4 transition-transform duration-200 ${showContextOptions ? 'rotate-180' : ''}`}
+                                fill="none"
+                                viewBox="0 0 24 24"
+                                stroke="currentColor"
+                            >
+                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                            </svg>
+                            <span>Review Options</span>
+                            <span className="text-xs bg-muted px-2 py-0.5 rounded-full">
+                                {AUDIENCE_OPTIONS.find(o => o.value === targetAudience)?.label} • {TONE_OPTIONS.find(o => o.value === tonePreference)?.label}
+                            </span>
+                        </button>
+
+                        {/* Collapsible Options Panel */}
+                        {showContextOptions && (
+                            <div className="mt-3 p-4 rounded-lg border border-border bg-muted/30 animate-in slide-in-from-top-2 duration-200">
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                                    {/* Target Audience */}
+                                    <div>
+                                        <label className="block text-sm font-medium mb-1.5">
+                                            🎯 Target Pembaca
+                                        </label>
+                                        <select
+                                            value={targetAudience}
+                                            onChange={(e) => setTargetAudience(e.target.value as TargetAudience)}
+                                            className="w-full h-9 rounded-md border border-input bg-background px-3 py-1 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 appearance-none bg-[url('data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2216%22%20height%3D%2216%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%2371717a%22%20stroke-width%3D%222%22%3E%3Cpath%20d%3D%22m6%209%206%206%206-6%22%2F%3E%3C%2Fsvg%3E')] bg-[length:16px] bg-[right_8px_center] bg-no-repeat"
+                                        >
+                                            {AUDIENCE_OPTIONS.map((opt) => (
+                                                <option key={opt.value} value={opt.value}>{opt.label}</option>
+                                            ))}
+                                        </select>
+                                        <p className="text-xs text-muted-foreground mt-1">
+                                            {AUDIENCE_OPTIONS.find(o => o.value === targetAudience)?.description}
+                                        </p>
+                                    </div>
+
+                                    {/* Tone Preference */}
+                                    <div>
+                                        <label className="block text-sm font-medium mb-1.5">
+                                            🎨 Preferensi Tone
+                                        </label>
+                                        <select
+                                            value={tonePreference}
+                                            onChange={(e) => setTonePreference(e.target.value as TonePreference)}
+                                            className="w-full h-9 rounded-md border border-input bg-background px-3 py-1 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 appearance-none bg-[url('data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2216%22%20height%3D%2216%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%2371717a%22%20stroke-width%3D%222%22%3E%3Cpath%20d%3D%22m6%209%206%206%206-6%22%2F%3E%3C%2Fsvg%3E')] bg-[length:16px] bg-[right_8px_center] bg-no-repeat"
+                                        >
+                                            {TONE_OPTIONS.map((opt) => (
+                                                <option key={opt.value} value={opt.value}>{opt.label}</option>
+                                            ))}
+                                        </select>
+                                        <p className="text-xs text-muted-foreground mt-1">
+                                            {TONE_OPTIONS.find(o => o.value === tonePreference)?.description}
+                                        </p>
+                                    </div>
+                                </div>
+                            </div>
+                        )}
+                    </div>
                 </div>
 
                 {/* Content Area */}
@@ -414,7 +519,12 @@ export default function DocsPage({ loaderData, actionData }: Route.ComponentProp
                                                             <path d="M12 2a10 10 0 0 1 10 10" stroke="#1a73e8" strokeWidth="3" strokeLinecap="round" />
                                                         </svg>
                                                     </div>
-                                                    <span className="text-[14px] font-medium text-[#202124]">Reviewing document...</span>
+                                                    <div className="flex flex-col">
+                                                        <span className="text-[14px] font-medium text-[#202124]">Reviewing document...</span>
+                                                        <span className="text-[10px] text-[#5f6368]">
+                                                            {selectedProvider === 'gemini' ? '🔷' : '🟢'} {PROVIDER_MODELS[selectedProvider].find(m => m.id === selectedModel)?.name || selectedModel}
+                                                        </span>
+                                                    </div>
                                                 </>
                                             ) : (
                                                 <>
