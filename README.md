@@ -1,87 +1,183 @@
-# Welcome to React Router!
+<div align="center">
 
-A modern, production-ready template for building full-stack React applications using React Router.
+# 📝 Docs Comment Injector
 
-[![Open in StackBlitz](https://developer.stackblitz.com/img/open_in_stackblitz.svg)](https://stackblitz.com/github/remix-run/react-router-templates/tree/main/default)
+**AI-Powered Document Review for Google Docs**
 
-## Features
+[![React Router](https://img.shields.io/badge/React_Router-v7-CA4245?logo=reactrouter&logoColor=white)](https://reactrouter.com/)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![TailwindCSS](https://img.shields.io/badge/TailwindCSS-4.1-06B6D4?logo=tailwindcss&logoColor=white)](https://tailwindcss.com/)
+[![GenAI](https://img.shields.io/badge/Google_AI-Gemini_3-4285F4?logo=google&logoColor=white)](https://ai.google.dev/)
 
-- 🚀 Server-side rendering
-- ⚡️ Hot Module Replacement (HMR)
-- 📦 Asset bundling and optimization
-- 🔄 Data loading and mutations
-- 🔒 TypeScript by default
-- 🎉 TailwindCSS for styling
-- 📖 [React Router docs](https://reactrouter.com/)
+*Get professional writing feedback on your Google Docs with the power of AI agents*
 
-## Getting Started
+[Features](#-features) • [Quick Start](#-quick-start) • [Configuration](#-configuration) • [AI Agents](#-ai-agents) • [Deployment](#-deployment)
+
+</div>
+
+---
+
+## ✨ Features
+
+- 🤖 **Multi-Agent AI Review** — 7 specialized AI agents analyze your document simultaneously
+- 📄 **Google Docs Integration** — Direct integration with Google Docs API
+- 🎯 **Context-Aware Analysis** — Customize review based on target audience and tone
+- 💬 **Inline Commenting** — Grammarly-style inline suggestions with hover cards
+- � **Multi-Provider Support** — Choose between Google Gemini or OpenAI models
+- 🇮🇩 **Indonesian Focus** — Optimized for Bahasa Indonesia writing (EYD compliant)
+- ⚡ **Real-time Processing** — Stream agent results as they complete
+
+## 🤖 AI Agents
+
+| Agent | Description |
+|-------|-------------|
+| **Typo Checker** | Fixes mechanical errors and spelling mistakes |
+| **Tone & Clarity** | Improves flow, readability, and simplifies complex sentences |
+| **Fact & Logic** | Checks internal consistency and logical errors |
+| **EYD Expert** | Enforces formal Indonesian grammar (EYD V) |
+| **Structure** | Analyzes document organization and flow |
+| **Redundancy** | Identifies repetitive content and filler words |
+| **Inclusivity** | Ensures language is inclusive and unbiased |
+
+## 🚀 Quick Start
+
+### Prerequisites
+
+- Node.js 18+ 
+- Google Cloud Console project with Docs API enabled
+- API keys from Google AI Studio and/or OpenAI
 
 ### Installation
 
-Install the dependencies:
-
 ```bash
+# Clone the repository
+git clone https://github.com/yourusername/docs-comment-injector.git
+cd docs-comment-injector
+
+# Install dependencies
 npm install
+
+# Copy environment file
+cp .env.example .env
+```
+
+### Configuration
+
+Create a `.env` file with your credentials:
+
+```env
+# Google OAuth (for Google Docs access)
+GOOGLE_CLIENT_ID=your_client_id
+GOOGLE_CLIENT_SECRET=your_client_secret
+
+# Authentication
+BETTER_AUTH_SECRET=your_random_secret
+BETTER_AUTH_URL=http://localhost:5173
+
+# AI Providers (at least one required)
+GEMINI_API_KEY=your_gemini_api_key
+OPENAI_API_KEY=your_openai_api_key
 ```
 
 ### Development
-
-Start the development server with HMR:
 
 ```bash
 npm run dev
 ```
 
-Your application will be available at `http://localhost:5173`.
+Open [http://localhost:5173](http://localhost:5173) in your browser.
 
-## Building for Production
+## 🎨 Review Context Options
 
-Create a production build:
+Customize your review by specifying:
+
+**Target Audience:**
+- General • Technical • Academic • Business • Casual
+
+**Tone Preference:**
+- Professional • Casual • Academic • Friendly
+
+## 🔧 Supported AI Models
+
+### Google Gemini
+- Gemini 3 Pro *(latest)*
+- Gemini 2.5 Pro
+- Gemini 2.5 Flash
+- Gemini 2.5 Flash Lite
+
+### OpenAI
+- GPT-4o Mini
+- GPT-4o
+- GPT-4 Turbo
+
+## 📦 Tech Stack
+
+| Layer | Technology |
+|-------|------------|
+| Framework | React Router v7 |
+| Language | TypeScript 5.9 |
+| Styling | TailwindCSS 4 |
+| Auth | Better Auth |
+| Database | SQLite (Kysely) |
+| AI SDK | Google GenAI, OpenAI |
+| Icons | Lucide React |
+
+## 🐳 Deployment
+
+### Docker
+
+```bash
+# Build the image
+docker build -t docs-comment-injector .
+
+# Run the container
+docker run -p 3000:3000 \
+  -e GOOGLE_CLIENT_ID=xxx \
+  -e GOOGLE_CLIENT_SECRET=xxx \
+  -e BETTER_AUTH_SECRET=xxx \
+  -e GEMINI_API_KEY=xxx \
+  docs-comment-injector
+```
+
+### Production Build
 
 ```bash
 npm run build
+npm start
 ```
 
-## Deployment
+### Supported Platforms
 
-### Docker Deployment
+- ☁️ Google Cloud Run
+- 🚀 Fly.io
+- 🌊 Digital Ocean App Platform
+- 🔷 Azure Container Apps
+- 🟠 AWS ECS
+- 🚂 Railway
 
-To build and run using Docker:
-
-```bash
-docker build -t my-app .
-
-# Run the container
-docker run -p 3000:3000 my-app
-```
-
-The containerized application can be deployed to any platform that supports Docker, including:
-
-- AWS ECS
-- Google Cloud Run
-- Azure Container Apps
-- Digital Ocean App Platform
-- Fly.io
-- Railway
-
-### DIY Deployment
-
-If you're familiar with deploying Node applications, the built-in app server is production-ready.
-
-Make sure to deploy the output of `npm run build`
+## 📁 Project Structure
 
 ```
-├── package.json
-├── package-lock.json (or pnpm-lock.yaml, or bun.lockb)
-├── build/
-│   ├── client/    # Static assets
-│   └── server/    # Server-side code
+docs-comment-injector/
+├── app/
+│   ├── components/     # React components
+│   ├── routes/         # Page routes
+│   ├── services/       # AI & API services
+│   │   └── providers/  # Gemini & OpenAI providers
+│   ├── types/          # TypeScript definitions
+│   └── lib/            # Utilities
+├── public/             # Static assets
+└── build/              # Production build
 ```
 
-## Styling
+## 📄 License
 
-This template comes with [Tailwind CSS](https://tailwindcss.com/) already configured for a simple default starting experience. You can use whatever CSS framework you prefer.
+MIT © 2025
 
 ---
 
-Built with ❤️ using React Router.
+<div align="center">
+
+**Built with ❤️ using React Router & Google Gemini**
+
+</div>
