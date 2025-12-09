@@ -1,6 +1,9 @@
 import type { Comment, StructuralElement, Paragraph, ParagraphElement, TextStyle } from "~/types/docs";
-import { GoogleGenAI, Type, type Schema } from "@google/genai";
 import { AGENT_LIST, type AgentId } from "~/types/agents";
+import { type AIProvider, PROVIDER_MODELS } from "./providers/types";
+import { callGemini, isGeminiConfigured } from "./providers/gemini";
+import { callOpenAI, isOpenAIConfigured } from "./providers/openai";
+import type { ReviewContext } from "~/types/review-context";
 
 
 const convertToSemanticHtml = (content: StructuralElement[]): string => {
@@ -118,11 +121,7 @@ export interface AnalyzeResult {
   errors: AgentError[];
 }
 
-const genAI = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY || "",
-});
-
-const CHUNK_SIZE = 1000000;
+const CHUNK_SIZE = 5000;
 
 // --- COMMON INSTRUCTIONS ---
 const BASE_INSTRUCTION = `
@@ -403,8 +402,134 @@ const AGENT_CONFIGS: Record<AgentId, string> = {
 const AGENTS = AGENT_LIST.map(a => ({
   id: a.id,
   instruction: AGENT_CONFIGS[a.id],
-  model: 'gemini-2.5-flash-lite'
 }));
+
+// --- SUMMARY AGENT ---
+const INSTRUCTION_SUMMARY = `
+Kamu adalah **Agent Summarizer**. Tugasmu adalah membuat ringkasan dokumen secara singkat dan informatif.
+
+ATURAN OUTPUT:
+1. Output HANYA berupa teks ringkasan dalam Bahasa Indonesia.
+2. Maksimal 150 kata.
+3. JANGAN menggunakan format JSON atau markdown.
+4. JANGAN menambahkan judul seperti "Ringkasan:" atau sejenisnya.
+
+FOKUS RINGKASAN:
+- Topik utama dokumen
+- Poin-poin kunci yang dibahas
+- Gaya penulisan dokumen (formal/informal, teknis/umum)
+- Tujuan dokumen (informatif, persuasif, tutorial, dll)
+
+Berikan ringkasan yang padat dan informatif.
+`;
+
+// Helper to build context string from summary and user preferences
+const buildContextString = (summary: string, context?: ReviewContext): string => {
+  const parts: string[] = [];
+
+  parts.push(`
+KONTEKS DOKUMEN:
+================
+${summary}
+`);
+
+  if (context) {
+    const audienceLabels: Record<string, string> = {
+      'general': 'pembaca umum tanpa latar belakang khusus',
+      'technical': 'developer, engineer, atau profesional IT',
+      'academic': 'mahasiswa, dosen, atau peneliti',
+      'business': 'eksekutif, manajer, atau profesional bisnis',
+      'casual': 'pembaca konten santai seperti blog atau sosial media',
+    };
+
+    const toneLabels: Record<string, string> = {
+      'professional': 'profesional dan formal',
+      'casual': 'santai dan rileks',
+      'academic': 'akademik dan ilmiah',
+      'friendly': 'ramah dan bersahabat',
+    };
+
+    parts.push(`
+TARGET PEMBACA:
+===============
+Dokumen ini ditujukan untuk ${audienceLabels[context.targetAudience] || context.targetAudience}.
+
+PREFERENSI TONE:
+================
+Penulis ingin tone yang ${toneLabels[context.tonePreference] || context.tonePreference}.
+Sesuaikan saran-saranmu dengan preferensi ini. Jika dokumen sudah sesuai, jangan kritik. 
+Jika ada ketidaksesuaian dengan tone yang diinginkan, berikan saran perbaikan.
+`);
+
+    if (context.customInstructions) {
+      parts.push(`
+INSTRUKSI TAMBAHAN DARI PENULIS:
+================================
+${context.customInstructions}
+`);
+    }
+  }
+
+  return parts.join('\n');
+};
+
+// Generate document summary using AI
+export const generateSummary = async (
+  semanticHtml: string,
+  provider: AIProvider,
+  model: string
+): Promise<{ summary: string; promptTokens: number; completionTokens: number }> => {
+  const providerConfig = {
+    model,
+    systemInstruction: INSTRUCTION_SUMMARY,
+  };
+
+  try {
+    // Use simplified call without JSON schema for summary
+    if (provider === 'gemini') {
+      const { GoogleGenAI } = await import("@google/genai");
+      const genAI = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY || "" });
+
+      const result = await genAI.models.generateContent({
+        model,
+        config: { systemInstruction: INSTRUCTION_SUMMARY },
+        contents: [{ role: 'user', parts: [{ text: semanticHtml }] }],
+      });
+
+      const summary = result.candidates?.[0]?.content?.parts
+        ?.map(part => part.text)
+        .filter(Boolean)
+        .join('') ?? '';
+
+      return {
+        summary: summary.trim(),
+        promptTokens: result.usageMetadata?.promptTokenCount || 0,
+        completionTokens: result.usageMetadata?.candidatesTokenCount || 0,
+      };
+    } else {
+      // OpenAI
+      const OpenAI = (await import("openai")).default;
+      const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY || "" });
+
+      const result = await openai.chat.completions.create({
+        model,
+        messages: [
+          { role: 'system', content: INSTRUCTION_SUMMARY },
+          { role: 'user', content: semanticHtml },
+        ],
+      });
+
+      return {
+        summary: result.choices[0]?.message?.content?.trim() || '',
+        promptTokens: result.usage?.prompt_tokens || 0,
+        completionTokens: result.usage?.completion_tokens || 0,
+      };
+    }
+  } catch (error) {
+    console.error('[Summary Agent] Error generating summary:', error);
+    return { summary: '', promptTokens: 0, completionTokens: 0 };
+  }
+};
 
 
 const chunkText = (text: string, size: number): string[] => {
@@ -430,7 +555,13 @@ const chunkText = (text: string, size: number): string[] => {
   return chunks;
 };
 
-export const analyzeDocument = async (text: string, agentId?: AgentId): Promise<AnalyzeResult> => {
+export const analyzeDocument = async (
+  text: string,
+  agentId?: AgentId,
+  provider: AIProvider = 'gemini',
+  model?: string,
+  context?: ReviewContext
+): Promise<AnalyzeResult> => {
   // Initialize token usage tracking
   let totalPromptTokens = 0;
   let totalCompletionTokens = 0;
@@ -441,23 +572,25 @@ export const analyzeDocument = async (text: string, agentId?: AgentId): Promise<
     content = JSON.parse(text);
   } catch (e) {
     console.warn("Failed to parse input as JSON, treating as plain text");
-    // Fallback: wrap plain text in a simple structure
     content = [];
   }
 
   // Convert to semantic HTML
   const semanticHtml = convertToSemanticHtml(content);
 
+  // Check if provider is configured
+  const isConfigured = provider === 'gemini' ? isGeminiConfigured() : isOpenAIConfigured();
+  const envVar = provider === 'gemini' ? 'GEMINI_API_KEY' : 'OPENAI_API_KEY';
 
-  if (!process.env.GEMINI_API_KEY) {
-    console.warn("GEMINI_API_KEY is not set. Returning mock response.");
+  if (!isConfigured) {
+    console.warn(`${envVar} is not set. Returning mock response.`);
     await new Promise((resolve) => setTimeout(resolve, 1000));
     return {
       comments: [
         {
           id: crypto.randomUUID(),
           author: "System",
-          text: "AI Review is disabled. Please set GEMINI_API_KEY environment variable.",
+          text: `AI Review is disabled. Please set ${envVar} environment variable.`,
           quote: semanticHtml.slice(0, 20),
           occurrence: 1,
           timestamp: new Date().toISOString(),
@@ -469,34 +602,24 @@ export const analyzeDocument = async (text: string, agentId?: AgentId): Promise<
     };
   }
 
+  // Use provided model or fall back to first model for the provider
+  const selectedModel = model || PROVIDER_MODELS[provider][0].id;
+
   try {
-    const config = {
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        required: ["comments"],
-        properties: {
-          comments: {
-            type: Type.ARRAY,
-            description: "A list of comment objects.",
-            items: {
-              type: Type.OBJECT,
-              required: ["text", "quote", "type"],
-              properties: {
-                text: { type: Type.STRING, description: "The explanation or analysis of the issue." },
-                suggestion: { type: Type.STRING, description: "The specific HTML correction or improvement (e.g. <strong>corrected word</strong>)." },
-                quote: { type: Type.STRING },
-                occurrence: { type: Type.INTEGER },
-                type: {
-                  type: Type.STRING,
-                  enum: ["improvement", "typo", "praise", "other"]
-                },
-              },
-            },
-          },
-        },
-      } as Schema,
-    };
+    // Step 1: Generate document summary first
+    console.log(`[${provider}/${selectedModel}] Generating document summary...`);
+    const summaryResult = await generateSummary(semanticHtml, provider, selectedModel);
+    totalPromptTokens += summaryResult.promptTokens;
+    totalCompletionTokens += summaryResult.completionTokens;
+
+    if (summaryResult.summary) {
+      console.log(`[${provider}] Summary generated: ${summaryResult.summary.slice(0, 100)}...`);
+    } else {
+      console.warn(`[${provider}] No summary generated, proceeding without context`);
+    }
+
+    // Step 2: Build context string with summary and user preferences
+    const contextString = buildContextString(summaryResult.summary, context);
 
     const chunks = chunkText(semanticHtml, CHUNK_SIZE);
 
@@ -505,7 +628,7 @@ export const analyzeDocument = async (text: string, agentId?: AgentId): Promise<
       ? AGENTS.filter(a => a.id === agentId)
       : AGENTS;
 
-    console.log(`Processing ${chunks.length} chunks with ${targetAgents.length} agents...`);
+    console.log(`[${provider}/${selectedModel}] Processing ${chunks.length} chunks with ${targetAgents.length} agents...`);
 
     // Track errors from failed agents
     const agentErrors: AgentError[] = [];
@@ -517,50 +640,40 @@ export const analyzeDocument = async (text: string, agentId?: AgentId): Promise<
       // Run all agents for this chunk
       const agentPromises = targetAgents.map(async (agent) => {
         try {
-          const result = await genAI.models.generateContent({
-            model: agent.model,
-            config: {
-              ...config,
-              systemInstruction: agent.instruction
-            },
-            contents: [{ role: 'user', parts: [{ text: chunk }] }],
-          });
+          // Inject context into agent instruction
+          const enhancedInstruction = `${agent.instruction}\n\n${contextString}`;
 
-          // Track token usage from the response
-          if (result.usageMetadata) {
-            totalPromptTokens += result.usageMetadata.promptTokenCount || 0;
-            totalCompletionTokens += result.usageMetadata.candidatesTokenCount || 0;
-          }
+          // Call the appropriate provider
+          const providerConfig = {
+            model: selectedModel,
+            systemInstruction: enhancedInstruction
+          };
 
-          // Safely extract text from candidates
-          const responseText = result.candidates?.[0]?.content?.parts
-            ?.map(part => part.text)
-            .filter(Boolean)
-            .join('') ?? '';
-          const finishReason = result.candidates?.[0]?.finishReason;
+          const result = provider === 'gemini'
+            ? await callGemini(providerConfig, chunk)
+            : await callOpenAI(providerConfig, chunk);
 
-          if (!responseText) {
-            console.log(`[Agent ${agent.id}] Empty response.`);
+          // Track token usage
+          totalPromptTokens += result.promptTokens;
+          totalCompletionTokens += result.completionTokens;
+
+          if (result.comments.length === 0) {
+            console.log(`[${provider}][Agent ${agent.id}] No comments returned.`);
             return [];
           }
 
-          // With responseMimeType: 'application/json', Gemini returns JSON string
-          const responseData: { comments: Comment[] } | null = JSON.parse(responseText);
-          if (responseData && Array.isArray(responseData.comments)) {
-            console.log(`[Agent ${agent.id}] Parsed ${responseData.comments.length} comments`);
-            return responseData.comments.map(c => ({
-              ...c,
-              id: crypto.randomUUID(),
-              timestamp: new Date().toISOString(),
-              occurrence: c.occurrence || 1,
-              author: `AI (${agent.id.toUpperCase()})`
-            }));
-          }
-          return [];
+          console.log(`[${provider}][Agent ${agent.id}] Parsed ${result.comments.length} comments`);
+          return result.comments.map(c => ({
+            ...c,
+            id: crypto.randomUUID(),
+            timestamp: new Date().toISOString(),
+            occurrence: c.occurrence || 1,
+            author: `AI (${agent.id.toUpperCase()})`
+          }));
 
         } catch (error) {
           const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-          console.error(`Error agent ${agent.id} chunk ${chunkIndex}:`, error);
+          console.error(`[${provider}] Error agent ${agent.id} chunk ${chunkIndex}:`, error);
           agentErrors.push({
             agentId: agent.id,
             error: errorMessage
